@@ -32,7 +32,7 @@ def book(db):
 def sync(db):
     uid = book(db)
     db.commit()
-    with psycopg.connect(os.environ['PG_DSN']) as pg:
+    with psycopg.connect(os.environ['PG_DSN'], connect_timeout=5) as pg:
         pg.execute('CREATE EXTENSION IF NOT EXISTS vector')
         pg.execute('CREATE TABLE IF NOT EXISTS forge_vec(book text, doc bigint, v vector(1024), PRIMARY KEY(book,doc))')
         start = pg.execute('SELECT coalesce(max(doc),0) FROM forge_vec WHERE book=%s',(uid,)).fetchone()[0]
@@ -47,7 +47,7 @@ def sync(db):
 
 def nearest(db, query):
     uid = db.execute("SELECT uuid FROM identity_book").fetchone()[0]
-    with psycopg.connect(os.environ['PG_DSN']) as pg:
+    with psycopg.connect(os.environ['PG_DSN'], connect_timeout=5) as pg:
         return [r[0] for r in pg.execute(
             'SELECT doc FROM forge_vec WHERE book=%s ORDER BY v <=> %s::vector LIMIT 80',
             (uid,embed([query])[0]))]

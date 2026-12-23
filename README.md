@@ -1,4 +1,4 @@
-# Forge Memory · 长篇小说记忆库
+# Forge Memory · 长篇小说记忆库 · v0.2.0
 
 为 [dsh-novel-forge](https://github.com/huangziyuan-general/dsh-novel-forge) 配套的独立 MCP 服务。借鉴 [InkForge](https://github.com/xun663/InkForge) 的长篇记忆思路。原插件负责细纲、写作与审稿，本服务负责检索前文和保存已通过检查的章节。仓库仅包含独立扩展。
 
@@ -62,3 +62,17 @@ python test_memory.py
 ~~~
 
 分别运行本地测试、MCP 标准输入输出测试、200 万字合成数据测试。合成测试只验证分章、导入和指定词命中。真实小说召回质量、DSH 联调和向量服务需另外验证。
+
+## 版本记录
+
+### 0.2.0
+
+- 检索可指定类型，例如 `python memory.py search "铜铃" --kind 伏笔`。MCP 的 forge_recall 同样接受 kind。返回的 tail 始终是上一章末尾最多 600 字，不受类型筛选影响。
+- 修复章节长度刚超过分块边界时丢失大部分结尾上下文的问题。
+- 新版 forge_record 对相同章号、正文和笔记的重试返回原章号。内容不同会报错，保留原记录。forge_note 自动忽略同章同类的相同笔记。
+- MCP 向量同步或查询失败时退回本地检索，返回 warning。命令行仍直接报错，便于排查。
+- 升级前停止服务，备份 SQLite 文件。沿用原 BOOK_DB 重启后自动补建索引和重试记录表。旧章及导入章节没有重试记录，依然拒绝重复提交。
+
+### 0.1.0
+
+首版支持分章导入、关键词检索、MCP 读写和可选向量同步。

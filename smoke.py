@@ -18,7 +18,7 @@ async def main():
             assert not (await client.call_tool('forge_record',data)).isError
             note = dict(chapter=1,kind='人物',fact='船长林雨')
             assert not (await client.call_tool('forge_note',note)).isError
-            result = await client.call_tool('forge_recall',dict(query='船长'))
+            result = await client.call_tool('forge_recall',dict(query='船长',kind='人物'))
             assert not result.isError and '林雨' in result.content[0].text
             print('MCP OK')
 
