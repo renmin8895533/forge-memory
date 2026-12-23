@@ -1,0 +1,10 @@
+.codex/
+__pycache__/
+.venv/
+.env*
+*.sqlite*
+*.db*
+*.txt
+!requirements.txt
+books/
+*.zip
