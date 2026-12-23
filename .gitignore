@@ -8,3 +8,7 @@ __pycache__/
 !requirements.txt
 books/
 *.zip
+*.env
+models/
+*.dump
+node_modules/

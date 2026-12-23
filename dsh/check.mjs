@@ -1,0 +1,25 @@
+import {pathToFileURL} from 'node:url'
+import {resolve} from 'node:path'
+import {mkdtemp,rm} from 'node:fs/promises'
+import {tmpdir} from 'node:os'
+import assert from 'node:assert/strict'
+const dir=await mkdtemp(resolve(tmpdir(),'forge-test-'))
+const url=pathToFileURL(resolve(process.argv[2],'lib/mcp-standalone.js'))
+const {buildStandaloneTools}=await import(url)
+try {
+  const {call,tools}=await buildStandaloneTools(dir)
+  assert(tools.some(t=>t.name==='novel_memory'))
+  const book='三国'
+  await call('novel_project',{action:'init',book})
+  await assert.rejects(call("novel_memory",{action:"batch",book,chapter:1,count:2,query:"入城"}),/细纲未批准/)
+  const result=JSON.parse((await call('novel_memory',{action:'recall',book,query:'张飞鞭打督邮'})).result)
+  assert.equal(result.hits[0].chapter,2)
+  const scan=await call('novel_noai_scan',{text:result.hits[0].text})
+  assert(Number.isFinite(scan.score))
+  console.log('native recall + scan OK',scan.score)
+  await assert.rejects(call('novel_write_chapter',{book,chapter:1,title:'试章',content:'风起。',summary:'起风了。'}),e=>{
+    console.log('gate:',e.message.slice(0,80))
+    return !e.message.includes('undefined') && !e.message.includes('INVALID_TOOL_OUTPUT')
+  })
+  assert.equal(JSON.parse((await call('novel_memory',{action:'status',book})).result).latest,0)
+} finally {await rm(dir,{recursive:true,force:true})}

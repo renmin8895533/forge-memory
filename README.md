@@ -1,5 +1,6 @@
-# Forge Memory · 长篇小说记忆库 · v0.2.0
+# Forge Memory · 长篇小说记忆库 · v0.3.0
 
+新增 [N100 部署和 DSH 原生集成](N100.md)。该模式由 PostgreSQL 保存原著与续作，支持本地 BGE-M3、人物关系、伏笔、匿名试写与逐章续写。下方为兼容旧版的 SQLite 独立 MCP 模式。
 为 [dsh-novel-forge](https://github.com/huangziyuan-general/dsh-novel-forge) 配套的独立 MCP 服务。借鉴 [InkForge](https://github.com/xun663/InkForge) 的长篇记忆思路。原插件负责细纲、写作与审稿，本服务负责检索前文和保存已通过检查的章节。仓库仅包含独立扩展。
 
 ## 本地试用

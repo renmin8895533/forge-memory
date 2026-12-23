@@ -1,0 +1,41 @@
+name: forge-memory
+services:
+  db:
+    image: pgvector/pgvector:pg16
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: forge
+      POSTGRES_USER: forge
+      POSTGRES_PASSWORD: ${DB_PASSWORD:?run deploy/setup.sh}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL","pg_isready -U forge -d forge"]
+      interval: 5s
+      timeout: 3s
+      retries: 30
+  api:
+    build:
+      context: .
+      dockerfile: deploy/Dockerfile
+    restart: unless-stopped
+    depends_on:
+      db:
+        condition: service_healthy
+    ports:
+      - "127.0.0.1:8765:8765"
+    environment:
+      PG_DSN: postgresql://forge:${DB_PASSWORD}@db:5432/forge
+      FORGE_TOKEN: ${FORGE_TOKEN:?run deploy/setup.sh}
+      BGE_DIR: /models
+      BGE_THREADS: "2"
+      RAYON_NUM_THREADS: "2"
+    env_file: model.env
+    volumes:
+      - ./models:/models:ro
+      - ./books:/books:ro
+    cpus: 2
+    security_opt:
+      - no-new-privileges:true
+volumes:
+  pgdata:
