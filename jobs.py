@@ -1,0 +1,252 @@
+"""Durable work queue. A job only checkpoints after durable inserts/embeddings/facts."""
+
+import secrets
+from threading import Event, Thread
+
+from psycopg.types.json import Jsonb
+
+import archive_pg as pg
+import manuscript
+import model_router
+import story
+
+
+def init(db):
+    db.execute("""
+    CREATE TABLE IF NOT EXISTS fm_upload(
+      id text PRIMARY KEY,book text NOT NULL,parts int NOT NULL,
+      created timestamptz NOT NULL DEFAULT now());
+    CREATE TABLE IF NOT EXISTS fm_piece(
+      upload text NOT NULL REFERENCES fm_upload ON DELETE CASCADE,
+      idx int NOT NULL,data text NOT NULL,PRIMARY KEY(upload,idx));
+    CREATE TABLE IF NOT EXISTS fm_job(
+      id text PRIMARY KEY,book text NOT NULL,kind text NOT NULL,params jsonb NOT NULL,
+      status text NOT NULL DEFAULT 'queued',done int NOT NULL DEFAULT 0,total int NOT NULL,
+      error text NOT NULL DEFAULT '',created timestamptz NOT NULL DEFAULT now(),
+      changed timestamptz NOT NULL DEFAULT now());
+    CREATE UNIQUE INDEX IF NOT EXISTS fm_job_book ON fm_job(book)
+        WHERE status IN ('queued','running','pausing');
+    """)
+
+
+def piece(db, book, id, index, count, text):
+    if not text or not (0 <= index < count <= 60) or len(text) > 300000:
+        raise ValueError("上传分片大小或次序错误")
+    if not id:
+        if index != 0:
+            raise ValueError("请先创建上传")
+        id = secrets.token_hex(16)
+        db.execute("""DELETE FROM fm_upload u WHERE created<now()-interval '1 day'
+                   AND NOT EXISTS (SELECT 1 FROM fm_job j WHERE j.params->>'upload'=u.id
+                   AND j.status NOT IN ('complete','cancelled'))""")
+        db.execute("INSERT INTO fm_upload(id,book,parts) VALUES(%s,%s,%s)", (id, book, count))
+    row = db.execute(
+        "SELECT parts FROM fm_upload WHERE id=%s AND book=%s FOR UPDATE", (id, book)
+    ).fetchone()
+    if not row or row[0] != count:
+        raise LookupError("无效的上传编号")
+    if not db.execute(
+        """INSERT INTO fm_piece(upload,idx,data) VALUES(%s,%s,%s)
+                      ON CONFLICT(upload,idx) DO UPDATE SET data=excluded.data
+                      WHERE fm_piece.data=excluded.data RETURNING idx""",
+        (id, index, text),
+    ).fetchone():
+        raise ValueError("重传内容与已收到的分片不同")
+    return dict(upload=id, index=index)
+
+
+def uploaded(db, book, id):
+    row = db.execute(
+        """SELECT parts,count(idx),string_agg(data,'' ORDER BY idx) FROM fm_upload
+        JOIN fm_piece ON upload=id WHERE book=%s AND id=%s GROUP BY parts""",
+        (book, id),
+    ).fetchone()
+    if not row or row[0] != row[1]:
+        raise ValueError("上传尚未完成")
+    return row[2]
+
+
+def list_jobs(db, book):
+    return [
+        dict(
+            id=id,
+            kind=kind,
+            status=status,
+            done=done,
+            total=total,
+            error=error,
+            changed=changed.isoformat(),
+            params={k: v for k, v in params.items() if k in ("origin", "start", "end")},
+        )
+        for id, kind, status, done, total, error, changed, params in db.execute(
+            """
+           SELECT id,kind,status,done,total,error,changed,params FROM fm_job WHERE book=%s
+           ORDER BY changed DESC,created DESC LIMIT 30""",
+            (book,),
+        )
+    ]
+
+
+def enqueue(db, book, kind, params):
+    db.execute("SELECT pg_advisory_xact_lock(hashtext(%s))", (book,))
+    active = db.execute(
+        """SELECT id,kind,params FROM fm_job WHERE book=%s
+                      AND status IN ('queued','running','pausing')""",
+        (book,),
+    ).fetchone()
+    if active:
+        if active[1:] == (kind, params):
+            return dict(job=active[0])
+        raise ValueError("本书已有运行中的任务")
+    if kind == "import":
+        report = manuscript.preview(uploaded(db, book, params["upload"]))
+        if report["digest"] != params["digest"]:
+            raise ValueError("导入稿与已预览的版本不同")
+        total = report["chapters"]
+    elif kind == "index":
+        total = pg.status(db, book)["remaining"]
+    elif kind == "extract":
+        if not model_router.choices(db, book)["EXTRACT"]:
+            raise ValueError("请先配置记忆提取模型")
+        total = db.execute(
+            """SELECT count(*) FROM fm_chapter WHERE book=%s AND facts IS NULL
+             AND origin=coalesce(%s::boolean,origin) AND n BETWEEN %s AND %s""",
+            (book, params["origin"], params["start"], params.get("end") or 2147483647),
+        ).fetchone()[0]
+    else:
+        raise ValueError("未知任务类型")
+    id = secrets.token_hex(16)
+    db.execute(
+        "INSERT INTO fm_job(id,book,kind,params,total,status) VALUES(%s,%s,%s,%s,%s,%s)",
+        (id, book, kind, Jsonb(params), total, "queued" if total else "complete"),
+    )
+    return dict(job=id, total=total)
+
+
+def control(db, book, id, action):
+    db.execute("SELECT pg_advisory_xact_lock(hashtext(%s))", (book,))
+    row = db.execute(
+        "SELECT status FROM fm_job WHERE book=%s AND id=%s FOR UPDATE", (book, id)
+    ).fetchone()
+    if not row:
+        raise LookupError("找不到任务")
+    status = row[0]
+    if action == "pause" and status in ("queued", "running", "pausing"):
+        new = "paused" if status == "queued" else "pausing"
+    elif action == "resume" and status in ("failed", "paused"):
+        if db.execute(
+            """SELECT 1 FROM fm_job WHERE book=%s AND status IN ('queued','running','pausing')""", (book,)
+        ).fetchone():
+            raise ValueError("请先等待本书的其他任务完成")
+        new = "queued"
+    elif action == "cancel" and status in ("paused", "failed", "queued"):
+        new = "cancelled"
+    else:
+        raise ValueError("当前任务状态不允许此操作")
+    db.execute("UPDATE fm_job SET status=%s,error='',changed=now() WHERE id=%s", (new, id))
+    return dict(job=id, status=new)
+
+
+class Paused(Exception):
+    pass
+
+
+def execute(db, job, stopping):
+    id, book, kind, params, done, total = job
+
+    def progress(delta):
+        row = db.execute(
+            """UPDATE fm_job SET done=least(total,%s),changed=now() WHERE id=%s
+                       RETURNING status""",
+            (done + delta, id),
+        ).fetchone()
+        db.commit()
+        if stopping.is_set() or row[0] == "pausing":
+            raise Paused()
+
+    try:
+        progress(0)
+        with model_router.routing(db, book):
+            if kind == "import":
+                text = uploaded(db, book, params["upload"])
+                pg.ingest(db, book, text)
+                db.execute("DELETE FROM fm_upload WHERE id=%s AND book=%s", (params["upload"], book))
+                if params.get("index", True):
+                    # The source, receipt and follow-up job must commit together.
+                    db.execute(
+                        "UPDATE fm_job SET done=total,status='complete',changed=now() WHERE id=%s", (id,)
+                    )
+                    enqueue(db, book, "index", {})
+                db.commit()
+            elif kind == "index":
+                done = max(0, total - pg.status(db, book)["remaining"])
+                pg.sync(db, book, progress)
+            elif kind == "extract":
+                story.extract_pending(db, book, progress=progress, **params)
+        db.execute("UPDATE fm_job SET status='complete',done=total,changed=now() WHERE id=%s", (id,))
+    except Paused:
+        db.rollback()
+        db.execute("UPDATE fm_job SET status='paused',changed=now() WHERE id=%s", (id,))
+    except Exception as exc:
+        db.rollback()
+        reason = str(exc)[:320] if isinstance(exc, (ValueError, LookupError)) else type(exc).__name__
+        db.execute("UPDATE fm_job SET status='failed',changed=now(),error=%s WHERE id=%s", (reason, id))
+    db.commit()
+
+
+def claim(db, extract=False):
+    row = db.execute(
+        """UPDATE fm_job SET status='running',changed=now() WHERE id=(
+        SELECT id FROM fm_job WHERE status='queued' AND (kind='extract')=%s
+        ORDER BY created LIMIT 1 FOR UPDATE SKIP LOCKED)
+        RETURNING id,book,kind,params,done,total""",
+        (extract,),
+    ).fetchone()
+    db.commit()
+    return row
+
+
+class Worker:
+    def __init__(self):
+        self.stop = Event()
+        self.threads = [
+            Thread(target=self._run, args=(extract,), daemon=True, name=name)
+            for extract, name in ((False, "forge-indexer"), (True, "forge-extractor"))
+        ]
+
+    def _run(self, extract):
+        while not self.stop.is_set():
+            try:
+                with pg.connect() as db:
+                    if not db.execute(
+                        "SELECT pg_try_advisory_lock(874103,%s)", (7 if extract else 6,)
+                    ).fetchone()[0]:
+                        self.stop.wait(2)
+                        continue
+                    # A crashed worker left its last transaction rolled back. Never
+                    # reissue a paid request without an explicit resume.
+                    db.execute(
+                        """UPDATE fm_job SET status=CASE WHEN kind='extract' OR status='pausing'
+                               THEN 'paused' ELSE 'queued' END,changed=now() WHERE status IN ('running','pausing')
+                               AND (kind='extract')=%s""",
+                        (extract,),
+                    )
+                    db.commit()
+                    while not self.stop.is_set():
+                        job = claim(db, extract)
+                        if job:
+                            execute(db, job, self.stop)
+                        else:
+                            self.stop.wait(1)
+            except Exception as exc:
+                print("Forge worker reconnect:", type(exc).__name__, flush=True)
+                self.stop.wait(3)
+
+    def start(self):
+        for thread in self.threads:
+            thread.start()
+
+    def close(self):
+        self.stop.set()
+        for thread in self.threads:
+            thread.join(timeout=3)

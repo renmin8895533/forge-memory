@@ -1,6 +1,31 @@
-# Forge Memory · 长篇小说记忆库 · v0.3.0
+# Forge Memory · 长篇小说记忆库 v0.6.0
 
-新增 [N100 部署和 DSH 原生集成](N100.md)。该模式由 PostgreSQL 保存原著与续作，支持本地 BGE-M3、人物关系、伏笔、匿名试写与逐章续写。下方为兼容旧版的 SQLite 独立 MCP 模式。
+面向已有原著、希望持续续写的作者。Windows 上的 [DSH 小说锻炉](https://github.com/huangziyuan-general/dsh-novel-forge) 负责批准细纲、审读与保存定稿。N100 上的 PostgreSQL、pgvector 和 BGE-M3 INT8 负责持久化、原文检索与故事记忆。浏览器可通过独立登录的 HTTPS 工作台管理书库。
+
+[部署与回滚](N100.md) · [验收与复现](ACCEPTANCE.md) · [续写前查证](skills/forge-continuity/SKILL.md) · [定稿审读](skills/forge-review/SKILL.md)
+
+## 从导入到定稿
+
+1. 在「原著与索引」导入 TXT 或 Markdown，书名与锻炉项目一致。检查分章预览。原著不可覆盖，异版用不同书名。章节标题前的非空序言单独成章。原著和续作分别从 1 编号。
+2. 检索支持章段定位、原句、BM25 和向量融合。段落超过 480 字符时切片。检索使用 pgvector 精确余弦距离。向量不可用时提示并回退到关键词。
+3. 在「模型设置」选择提取、规划、写作和审稿通道。按章提取人物、别名、知情范围、物资变化、情节、地点、势力、物品、世界观和伏笔。引用必须可回查，语义仍需人工复核。可校订并撤销最近一次人工修改。
+4. 在「人物关系」按章回溯，在「续写状态卡」记录长期约束、角色知情、承诺和暂不可揭晓的真相。卡片使用续作章号。伏笔期限按原著和续作累计，默认埋设后 30 章。
+5. 在 DSH 创建并关联同名项目，批准对应细纲。可让 2–5 个模型匿名试写，逐篇评分再揭晓，选择优胜模型。试写不入正文。
+6. 在面板发起续写请求，在本机 DSH「长篇记忆 → 续写」核对执行。每章依次规划、起草、审读、修订、原生扫描、锻炉保存、回读入库。遇到未批准细纲会停止。中断后优先恢复批次，已落盘的稿件只补录。模型审读和扫描分数不能替代作者判断。
+
+## 设计取舍
+
+| 参考 | 纳入本项目的做法 |
+| --- | --- |
+| [Awesome Novel Skills](https://github.com/UnderleveledBuilder/awesome-novel-skills) | 为查证和审读各写一个按需使用的技能，不批量安装外部脚本 |
+| [InkOS](https://github.com/Narcooo/inkos) | 原文与派生索引分开、各阶段保留可恢复的回执 |
+| [Webnovel Writer v8](https://github.com/lingfengQAQ/webnovel-writer/tree/v8) | 八项审读和作者批准门槛，沿用锻炉定稿通道 |
+| [Oh Story](https://github.com/zenstory-ai/oh-story) | 续写状态卡、作者秘密与角色认知分离 |
+
+专注长篇续作，未引入抓书、自动发文、题材包、封面或互动剧本系统。下方是独立的 SQLite MCP 兼容模式，数据与 N100 不自动互通。
+
+## SQLite MCP 兼容模式
+
 为 [dsh-novel-forge](https://github.com/huangziyuan-general/dsh-novel-forge) 配套的独立 MCP 服务。借鉴 [InkForge](https://github.com/xun663/InkForge) 的长篇记忆思路。原插件负责细纲、写作与审稿，本服务负责检索前文和保存已通过检查的章节。仓库仅包含独立扩展。
 
 ## 本地试用

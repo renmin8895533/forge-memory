@@ -1,16 +1,19 @@
 """PostgreSQL source of truth for the network service."""
+
+import hashlib
 import json
 import os
 import re
 from collections import Counter
-from pathlib import Path
 
 import psycopg
+
+from manuscript import read_book, split_chapters
 from memory import tokens
 
 
 def connect():
-    return psycopg.connect(os.environ['PG_DSN'], connect_timeout=5)
+    return psycopg.connect(os.environ["PG_DSN"], connect_timeout=5)
 
 
 def init(db):
@@ -20,6 +23,8 @@ def init(db):
       id bigserial PRIMARY KEY, book text NOT NULL, origin boolean NOT NULL,
       n integer NOT NULL CHECK(n>0), body text NOT NULL, facts jsonb,
       UNIQUE(book,origin,n));
+    ALTER TABLE fm_chapter ADD COLUMN IF NOT EXISTS compact_digest text;
+    CREATE INDEX IF NOT EXISTS fm_saved_text ON fm_chapter(book,compact_digest) WHERE NOT origin;
     CREATE TABLE IF NOT EXISTS fm_para(
       id bigserial PRIMARY KEY, chapter bigint REFERENCES fm_chapter ON DELETE CASCADE,
       pos integer NOT NULL, body text NOT NULL, size integer NOT NULL,
@@ -28,132 +33,315 @@ def init(db):
       term text, para bigint REFERENCES fm_para ON DELETE CASCADE,
       freq integer NOT NULL, PRIMARY KEY(term,para));
     CREATE INDEX IF NOT EXISTS fm_word_doc ON fm_word(para);
+    CREATE INDEX IF NOT EXISTS fm_missing_vectors ON fm_para(chapter,id) WHERE embedding IS NULL;
+    CREATE TABLE IF NOT EXISTS fm_source(
+      book text PRIMARY KEY, digest text NOT NULL, chapters integer NOT NULL,
+      chars integer NOT NULL, created_at timestamptz NOT NULL DEFAULT now());
     """)
+    import continuity
+    import jobs
+    import lore
+    import model_router
+    import writing
+
+    for module in (jobs, lore, model_router, writing, continuity):
+        module.init(db)
 
 
 def latest(db, book):
-    return db.execute('SELECT coalesce(max(n),0) FROM fm_chapter WHERE book=%s AND NOT origin',
-                      (book,)).fetchone()[0]
+    return db.execute(
+        "SELECT coalesce(max(n),0) FROM fm_chapter WHERE book=%s AND NOT origin", (book,)
+    ).fetchone()[0]
 
 
 def save(db, book, n, text, origin=False):
     if not book.strip() or not text.strip():
-        raise ValueError('empty chapter or book')
-    db.execute('SELECT pg_advisory_xact_lock(hashtext(%s))', (book,))
-    old = db.execute('SELECT id,body FROM fm_chapter WHERE book=%s AND origin=%s AND n=%s',
-                     (book,origin,n)).fetchone()
+        raise ValueError("empty chapter or book")
+    db.execute("SELECT pg_advisory_xact_lock(hashtext(%s))", (book,))
+    old = db.execute(
+        "SELECT id,body FROM fm_chapter WHERE book=%s AND origin=%s AND n=%s", (book, origin, n)
+    ).fetchone()
     if old:
         if old[1] != text:
-            raise ValueError('chapter changed; automatic replacement disabled')
+            raise ValueError("chapter changed; automatic replacement disabled")
         return old[0]
-    if not origin and n != latest(db,book)+1:
-        raise ValueError('non-sequential chapter')
-    cid = db.execute('INSERT INTO fm_chapter(book,origin,n,body) VALUES(%s,%s,%s,%s) RETURNING id',
-                     (book,origin,n,text)).fetchone()[0]
+    if not origin and n != latest(db, book) + 1:
+        raise ValueError("non-sequential chapter")
+    digest = None
+    if not origin:
+
+        def fingerprint(value):
+            return hashlib.sha256(re.sub(r"\s+", "", value).encode()).hexdigest()
+
+        # Backfill old rows once under the book lock, using the same Unicode
+        # whitespace rules used on new submissions.
+        for old_id, old_body in db.execute(
+            "SELECT id,body FROM fm_chapter WHERE book=%s AND NOT origin AND compact_digest IS NULL",
+            (book,),
+        ).fetchall():
+            db.execute(
+                "UPDATE fm_chapter SET compact_digest=%s WHERE id=%s", (fingerprint(old_body), old_id)
+            )
+        digest = fingerprint(text)
+        if db.execute(
+            "SELECT 1 FROM fm_chapter WHERE book=%s AND NOT origin AND compact_digest=%s", (book, digest)
+        ).fetchone():
+            raise ValueError("duplicate continuation")
+    cid = db.execute(
+        "INSERT INTO fm_chapter(book,origin,n,body,compact_digest) VALUES(%s,%s,%s,%s,%s) RETURNING id",
+        (book, origin, n, text, digest),
+    ).fetchone()[0]
     counts = []
-    for pos,line in enumerate(text.splitlines(),1):
-        for start in range(0,len(line),480):
-            part = line[start:start+480].strip()
+    for line in text.splitlines():
+        for start in range(0, len(line), 480):
+            part = line[start : start + 480].strip()
             if part:
                 terms = Counter(tokens(part))
-                pid = db.execute('INSERT INTO fm_para(chapter,pos,body,size) VALUES(%s,%s,%s,%s) RETURNING id',
-                                 (cid,len(counts)+1,part,sum(terms.values()))).fetchone()[0]
-                counts.append((pid,terms))
-    with db.cursor().copy('COPY fm_word(term,para,freq) FROM STDIN') as copy:
-        for pid,terms in counts:
-            for word,freq in terms.items():
-                copy.write_row((word,pid,freq))
+                pid = db.execute(
+                    "INSERT INTO fm_para(chapter,pos,body,size) VALUES(%s,%s,%s,%s) RETURNING id",
+                    (cid, len(counts) + 1, part, sum(terms.values())),
+                ).fetchone()[0]
+                counts.append((pid, terms))
+    with db.cursor().copy("COPY fm_word(term,para,freq) FROM STDIN") as copy:
+        for pid, terms in counts:
+            for word, freq in terms.items():
+                copy.write_row((word, pid, freq))
     return cid
 
 
 def ingest(db, book, text):
-    parts = re.split(r'(?m)(?=^(?:#+[ \t]*)?第[零〇一二三四五六七八九十百千万两0-9]+[章回节])',text)
-    chapters = [x for x in parts if x.strip()]
-    if not chapters:
-        raise ValueError('empty manuscript')
-    for n,body in enumerate(chapters,1):
-        save(db,book,n,body,True)
+    chapters = split_chapters(text)
+    digest = hashlib.sha256("".join(chapters).encode()).hexdigest()
+    db.execute("SELECT pg_advisory_xact_lock(hashtext(%s))", (book,))
+    source = db.execute("SELECT digest,chapters FROM fm_source WHERE book=%s", (book,)).fetchone()
+    existing = db.execute("SELECT count(*) FROM fm_chapter WHERE book=%s AND origin", (book,)).fetchone()[
+        0
+    ]
+    if source and source != (digest, len(chapters)) or existing and existing != len(chapters):
+        raise ValueError("原著已存在且版本不同，请改用新的书名")
+    if not existing and latest(db, book):
+        raise ValueError("已有续作，不能在其前面插入原著")
+    for n, body in enumerate(chapters, 1):
+        save(db, book, n, body, True)
+    db.execute(
+        "INSERT INTO fm_source(book,digest,chapters,chars) VALUES(%s,%s,%s,%s) ON CONFLICT DO NOTHING",
+        (book, digest, len(chapters), sum(map(len, chapters))),
+    )
     return len(chapters)
 
 
 def encode(texts):
-    if os.getenv('BGE_DIR'):
+    if os.getenv("BGE_DIR"):
         from bge import encode as local
+
         return [json.dumps(v) for v in local(texts)]
     from vectors import embed
+
     return embed(texts)
 
 
-def sync(db,book):
+def sync(db, book, progress=None, *, continuation=None):
+    """Batch similar lengths to avoid padding short paragraphs to 480 tokens on CPU."""
     done = 0
     while True:
-        rows = db.execute('''SELECT p.id,p.body FROM fm_para p JOIN fm_chapter c ON p.chapter=c.id
-          WHERE c.book=%s AND p.embedding IS NULL ORDER BY p.id LIMIT 8''',(book,)).fetchall()
+        rows = db.execute(
+            """SELECT p.id,p.body FROM fm_para p JOIN fm_chapter c ON p.chapter=c.id
+          WHERE c.book=%s AND p.embedding IS NULL
+          AND (%s::int IS NULL OR (NOT c.origin AND c.n=%s))
+          ORDER BY p.size,p.id LIMIT 512""",
+            (book, continuation, continuation),
+        ).fetchall()
         db.commit()
         if not rows:
             return done
-        vec = encode([x[1] for x in rows])
-        for (pid,_),v in zip(rows,vec,strict=True):
-            db.execute('UPDATE fm_para SET embedding=%s::vector WHERE id=%s AND embedding IS NULL',(v,pid))
-        db.commit()
-        done += len(rows)
+        for start in range(0, len(rows), 8):
+            batch = rows[start : start + 8]
+            if progress:
+                progress(done)
+            vec = encode([x[1] for x in batch])
+            for (pid, _), v in zip(batch, vec, strict=True):
+                done += db.execute(
+                    "UPDATE fm_para SET embedding=%s::vector WHERE id=%s AND embedding IS NULL", (v, pid)
+                ).rowcount
+            db.commit()
 
 
-def recall(db, book, query, limit=6, hybrid=True):
+def status(db, book):
+    source, latest_n, chars, extracted, total, ready = db.execute(
+        """
+      WITH ch AS MATERIALIZED (SELECT id,origin,n,length(body) AS chars,facts IS NOT NULL AS known
+                              FROM fm_chapter WHERE book=%s),
+      index_counts AS (SELECT count(*) AS total,count(*) FILTER (WHERE embedding IS NOT NULL) AS ready
+                       FROM ch JOIN fm_para ON ch.id=chapter)
+      SELECT count(*) FILTER (WHERE origin),coalesce(max(n) FILTER (WHERE NOT origin),0),
+             coalesce(sum(chars),0),count(*) FILTER (WHERE known),
+             (SELECT total FROM index_counts),(SELECT ready FROM index_counts)
+      FROM ch""",
+        (book,),
+    ).fetchone()
+    return dict(
+        source=source,
+        latest=latest_n,
+        characters=chars,
+        extracted=extracted,
+        paragraphs=total,
+        indexed=ready,
+        remaining=total - ready,
+    )
+
+
+def catalogue(db):
+    return [
+        dict(book=book, source=source, latest=latest_n, characters=chars)
+        for book, source, latest_n, chars in db.execute("""
+          SELECT book,count(*) FILTER(WHERE origin),coalesce(max(n) FILTER(WHERE NOT origin),0),
+                 sum(length(body)) FROM fm_chapter GROUP BY book ORDER BY book""")
+    ]
+
+
+def chapter(db, book, origin, n):
+    row = db.execute(
+        "SELECT id,body,facts,manual,revision FROM fm_chapter WHERE book=%s AND origin=%s AND n=%s",
+        (book, origin, n),
+    ).fetchone()
+    if not row:
+        raise LookupError("章节不存在")
+    paras = db.execute("SELECT pos,body FROM fm_para WHERE chapter=%s ORDER BY pos", (row[0],)).fetchall()
+    changes = [
+        dict(revision=v, op=op, created=ts.isoformat())
+        for v, op, ts in db.execute(
+            "SELECT revision,op,created FROM fm_edits WHERE chapter=%s ORDER BY revision DESC LIMIT 12",
+            (row[0],),
+        )
+    ]
+    return dict(
+        origin=origin,
+        chapter=n,
+        body=row[1],
+        changes=changes,
+        paragraphs=[dict(pos=i, text=s) for i, s in paras],
+        facts=[*(row[2] or []), *row[3]],
+        revision=row[4],
+        extracted=row[2] is not None,
+    )
+
+
+def recall(
+    db, book, query, limit=6, hybrid=True, *, origin=None, start=1, end=None, warnings=None, trace=None
+):
     if not query.strip() or not 1 <= limit <= 20:
-        raise ValueError('invalid query')
+        raise ValueError("invalid query")
+    if start < 1 or end is not None and end < start:
+        raise ValueError("章节范围无效")
+    scope = (book, origin, start, end or 2147483647)
+    query = query.strip()
     # BM25 with k1=1.2 and b=0.75, document = one paragraph.
     words = list(dict.fromkeys(tokens(query)))[:96]
-    lexical = db.execute("""
+    lexical = db.execute(
+        """
       WITH corpus AS MATERIALIZED (
-        SELECT p.id,p.size FROM fm_para p JOIN fm_chapter c ON c.id=p.chapter WHERE book=%s
+        SELECT p.id,p.size FROM fm_para p JOIN fm_chapter c ON c.id=p.chapter
+        WHERE book=%s AND origin=coalesce(%s::boolean,origin) AND n BETWEEN %s AND %s
       ), stats AS (SELECT count(*) AS total,greatest(avg(size),1) AS av FROM corpus),
       matches AS (SELECT id,size,freq,count(*) OVER (PARTITION BY term) AS df
         FROM corpus JOIN fm_word ON para=id WHERE term=ANY(%s))
       SELECT id FROM matches CROSS JOIN stats GROUP BY id
       ORDER BY sum(ln(1+(total-df+0.5)/(df+0.5))*freq*2.2/
                     (freq+1.2*(0.25+0.75*size/av))) DESC,id LIMIT 60
-      """,(book,words)).fetchall()
+      """,
+        (*scope, words),
+    ).fetchall()
+    # An exact name or sentence is useful even when it is a single CJK character.
+    exact = []
+    if len(query) <= 480:
+        exact = db.execute(
+            """SELECT p.id FROM fm_para p JOIN fm_chapter c ON c.id=p.chapter
+            WHERE book=%s AND origin=coalesce(%s::boolean,origin) AND n BETWEEN %s AND %s
+            AND strpos(lower(p.body),lower(%s))>0
+            ORDER BY length(p.body),p.id LIMIT 60""",
+            (*scope, query),
+        ).fetchall()
     semantic = []
     if hybrid:
-        vec = encode([query])[0]
-        semantic = db.execute('''SELECT p.id FROM fm_para p JOIN fm_chapter c ON c.id=p.chapter
-          WHERE c.book=%s AND p.embedding IS NOT NULL ORDER BY p.embedding <=> %s::vector,p.id LIMIT 60''',
-                              (book,vec)).fetchall()
+        try:
+            vec = encode([query])[0]
+            with db.transaction():
+                semantic = db.execute(
+                    """SELECT p.id FROM fm_para p JOIN fm_chapter c ON c.id=p.chapter
+                  WHERE c.book=%s AND origin=coalesce(%s::boolean,origin) AND n BETWEEN %s AND %s
+                  AND p.embedding IS NOT NULL ORDER BY p.embedding <=> %s::vector,p.id LIMIT 60""",
+                    (*scope, vec),
+                ).fetchall()
+            if not semantic and warnings is not None:
+                warnings.append("此范围暂无可用向量，使用关键词检索")
+        except Exception:
+            if warnings is None:
+                raise
+            warnings.append("向量服务暂不可用，已回退到关键词检索")
     scores = Counter()
     positions = {}
-    for name,hits in [('bm25',lexical),('vector',semantic)]:
-        for rank,(pid,) in enumerate(hits,1):
-            scores[pid] += (1.6 if name=='vector' else 1.0)/(4+rank)
-            positions.setdefault(pid,{})[name] = rank
+    for name, hits in [("bm25", lexical), ("vector", semantic), ("exact", exact)]:
+        for rank, (pid,) in enumerate(hits, 1):
+            scores[pid] += {"bm25": 1.0, "vector": 1.6, "exact": 2.8}[name] / (4 + rank)
+            positions.setdefault(pid, {})[name] = rank
+    if trace is not None:
+        ids = list(positions)
+        chapters = dict(
+            db.execute(
+                """SELECT p.id,c.n FROM fm_para p JOIN fm_chapter c ON c.id=p.chapter
+                                WHERE p.id=ANY(%s) AND c.book=%s""",
+                (ids, book),
+            ).fetchall()
+        )
+        trace["bm25"] = [chapters[pid] for (pid,) in lexical]
+        trace["vector"] = [chapters[pid] for (pid,) in semantic]
     result = []
-    for pid,_ in scores.most_common(limit):
-        origin,n,pos,body = db.execute('''SELECT origin,n,pos,p.body FROM fm_para p
-          JOIN fm_chapter c ON c.id=p.chapter WHERE p.id=%s AND book=%s''',(pid,book)).fetchone()
-        result.append(dict(origin=origin,chapter=n,paragraph=pos,text=body,ranks=positions[pid]))
+    for pid, _ in scores.most_common(limit):
+        origin, n, pos, body = db.execute(
+            """SELECT origin,n,pos,p.body FROM fm_para p
+          JOIN fm_chapter c ON c.id=p.chapter WHERE p.id=%s AND book=%s""",
+            (pid, book),
+        ).fetchone()
+        result.append(
+            dict(
+                origin=origin,
+                chapter=n,
+                paragraph=pos,
+                text=body,
+                ranks=positions[pid],
+                score=round(scores[pid], 6),
+            )
+        )
     return result
 
 
-if __name__ == '__main__':
+if __name__ == "__main__":
     import argparse
+
     parser = argparse.ArgumentParser()
-    parser.add_argument('book')
-    parser.add_argument('action',choices=['import','sync','search','extract','status'])
-    parser.add_argument('value',nargs='?')
+    parser.add_argument("book")
+    parser.add_argument("action", choices=["import", "sync", "search", "extract", "status"])
+    parser.add_argument("value", nargs="?")
     a = parser.parse_args()
     with connect() as db:
         init(db)
         db.commit()
-        if a.action=='import':
-            print(ingest(db,a.book,Path(a.value).read_text(encoding='utf-8-sig')))
-        elif a.action=='sync':
-            print(sync(db,a.book))
-        elif a.action=='search':
-            print(json.dumps(recall(db,a.book,a.value),ensure_ascii=False,indent=2))
-        elif a.action=='extract':
+        if a.action == "import":
+            print(ingest(db, a.book, read_book(a.value)))
+        elif a.action == "sync":
+            print(sync(db, a.book))
+        elif a.action == "search":
+            print(json.dumps(recall(db, a.book, a.value), ensure_ascii=False, indent=2))
+        elif a.action == "extract":
             from story import extract_pending
-            print(extract_pending(db,a.book))
+
+            print(extract_pending(db, a.book))
         else:
-            print(db.execute('''SELECT count(distinct c.id),count(p.id),count(p.embedding),
+            print(
+                db.execute(
+                    """SELECT count(distinct c.id),count(p.id),count(p.embedding),
               count(distinct c.id) FILTER(WHERE facts IS NOT NULL) FROM fm_chapter c
-              JOIN fm_para p ON c.id=p.chapter WHERE book=%s''',(a.book,)).fetchone())
+              JOIN fm_para p ON c.id=p.chapter WHERE book=%s""",
+                    (a.book,),
+                ).fetchone()
+            )

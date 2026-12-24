@@ -1,0 +1,18 @@
+services:
+  panel:
+    image: forge-memory-api:latest
+    command: ["python","-m","uvicorn","panel.server:app","--host","0.0.0.0","--port","8766","--no-access-log","--no-proxy-headers"]
+    restart: unless-stopped
+    depends_on: [api]
+    env_file: panel.env
+    environment:
+      FORGE_TOKEN: ${FORGE_TOKEN:?run deploy/setup.sh}
+    ports:
+      - "127.0.0.1:8766:8766"
+    cap_drop: [ALL]
+    read_only: true
+    security_opt: ["no-new-privileges:true"]
+    tmpfs:
+      - /tmp:rw,nosuid,noexec,size=16m
+    cpus: 1
+    mem_limit: 512m

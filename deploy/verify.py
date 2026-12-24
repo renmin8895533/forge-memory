@@ -1,22 +1,44 @@
+"""Verify the running API from the API container, without making provider requests."""
+
 import json
 import os
 import time
+import urllib.error
 import urllib.request
+
 from bge import encode
 
-if len(encode(['测试'])[0]) != 1024:
-    raise RuntimeError('BGE output size')
-req = urllib.request.Request('http://127.0.0.1:8765/memory',
-    json.dumps(dict(book='health',action='status')).encode(),
-    {'Content-Type':'application/json','Authorization':'Bearer '+os.environ['FORGE_TOKEN']})
-for attempt in range(15):
+
+def get(path, body=None, *, auth=True):
+    headers = {"Content-Type": "application/json"}
+    if auth:
+        headers["Authorization"] = "Bearer " + os.environ["FORGE_TOKEN"]
+    req = urllib.request.Request(
+        "http://127.0.0.1:8765/" + path, json.dumps(body).encode() if body else None, headers
+    )
+    with urllib.request.urlopen(req, timeout=15) as r:
+        return json.load(r)
+
+
+if __name__ == "__main__":
+    for i in range(25):
+        try:
+            info = get("health")
+            break
+        except OSError:
+            if i == 24:
+                raise
+            time.sleep(2)
+    if info.get("version") != "0.6.0" or not info.get("pgvector"):
+        raise RuntimeError("wrong version or missing pgvector")
     try:
-        with urllib.request.urlopen(req,timeout=10) as response:
-            if 'latest' not in json.load(response):
-                raise RuntimeError('invalid API response')
-        break
-    except OSError:
-        if attempt==14:
+        get("health", auth=False)
+        raise RuntimeError("authentication required")
+    except urllib.error.HTTPError as exc:
+        if exc.code != 401:
             raise
-        time.sleep(2)
-print('Forge Memory OK: PostgreSQL + API + BGE-M3')
+    if "latest" not in get("memory", dict(book="health", action="status")):
+        raise RuntimeError("invalid status response")
+    if len(encode(["测试"])[0]) != 1024:
+        raise RuntimeError("BGE output size")
+    print("Forge Memory 0.6.0 OK: authenticated API, PostgreSQL, pgvector, BGE-M3 1024")

@@ -1,66 +1,374 @@
-"""Loopback-only by default. One shared secret per trusted deployment."""
+"""Forge Memory API for one trusted user. Keep behind SSH or TLS."""
+
 import os
 import secrets
-from typing import Literal
+import time
 from contextlib import asynccontextmanager
+from typing import Literal
 
-from fastapi import FastAPI, Header, HTTPException
-from pydantic import BaseModel, Field
-from archive_pg import connect, init, save, latest, sync, recall
-from story import draft, extract_pending, state
+from fastapi import FastAPI, HTTPException
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import JSONResponse
+from psycopg.types.json import Jsonb
+from pydantic import BaseModel, ConfigDict, Field, StrictInt
+
+import archive_pg as pg
+import batch
+import continuity
+import jobs
+import lore
+import manuscript
+import model_router as models
+import story
+import writing
+
+VERSION = "0.6.0"
 
 
 @asynccontextmanager
 async def lifespan(app):
-    if len(os.environ.get('FORGE_TOKEN','')) < 32:
-        raise RuntimeError('FORGE_TOKEN requires at least 32 characters')
-    with connect() as db:
-        init(db)
-        db.execute('CREATE TABLE IF NOT EXISTS fm_blind(id text PRIMARY KEY, book text, models text[])')
-    yield
+    if len(os.environ.get("FORGE_TOKEN", "")) < 32:
+        raise RuntimeError("FORGE_TOKEN requires at least 32 characters")
+    with pg.connect() as db:
+        pg.init(db)
+    worker = jobs.Worker() if os.getenv("FORGE_WORKER", "1") == "1" else None
+    if worker:
+        worker.start()
+    try:
+        yield
+    finally:
+        if worker:
+            worker.close()
 
 
-app = FastAPI(lifespan=lifespan,docs_url=None,redoc_url=None,openapi_url=None)
+app = FastAPI(lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
+
+
+@app.middleware("http")
+async def protect(request, call_next):
+    expected = "Bearer " + os.environ["FORGE_TOKEN"]
+    if not secrets.compare_digest(request.headers.get("authorization", "").encode(), expected.encode()):
+        return JSONResponse({"detail": "身份认证失败"}, status_code=401)
+    if request.method == "POST":
+        size = request.headers.get("content-length", "")
+        if not size.isdecimal() or len(size) > 9 or int(size) > 5_000_000:
+            return JSONResponse({"detail": "请使用分片上传"}, status_code=413)
+    response = await call_next(request)
+    response.headers["Cache-Control"] = "no-store"
+    return response
+
+
+@app.exception_handler(RequestValidationError)
+async def invalid(_, exc):
+    fields = [".".join(map(str, e["loc"])) for e in exc.errors()[:4]]
+    return JSONResponse({"detail": "请检查请求参数 " + ", ".join(fields)}, status_code=422)
+
+
+@app.exception_handler(ValueError)
+async def bad_request(_, exc):
+    return JSONResponse({"detail": str(exc)[:600]}, status_code=422)
+
+
+@app.exception_handler(LookupError)
+async def missing(_, exc):
+    return JSONResponse({"detail": str(exc)[:140]}, status_code=404)
+
+
+class Audit(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    chapter: int = Field(ge=1)
+    score: float = Field(ge=0, le=100)
+    chars: int = Field(ge=1)
+    reviewed: bool
+    revision: int = Field(ge=0, le=3)
+    style: list[str] = Field(default_factory=list, max_length=20)
+    warnings: list[str] = Field(default_factory=list, max_length=20)
+    suggestions: list[str] = Field(default_factory=list, max_length=20)
+    observations: dict[str, str] = Field(default_factory=dict, max_length=8)
+    metrics: dict[str, float] = Field(default_factory=dict, max_length=10)
 
 
 class Request(BaseModel):
-    action: Literal['recall','graph','sync','record','draft','blind','reveal','status']
-    book: str = Field(min_length=1,max_length=128)
-    chapter: int = Field(default=1,ge=1)
-    query: str = Field(default='',max_length=2000)
-    text: str = Field(default='',max_length=100000)
-    brief: str = Field(default='',max_length=40000)
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=False)
+    action: Literal[
+        "status",
+        "books",
+        "recall",
+        "chapter",
+        "graph",
+        "timeline",
+        "style",
+        "review_queue",
+        "edit",
+        "upload",
+        "preview",
+        "import",
+        "index",
+        "extract",
+        "jobs",
+        "pause",
+        "resume",
+        "cancel",
+        "sync",
+        "record",
+        "draft",
+        "blind",
+        "reveal",
+        "score",
+        "choose",
+        "ballot",
+        "models",
+        "configure",
+        "probe",
+        "card",
+        "rule",
+        "archive_rule",
+        "propose",
+        "withdraw",
+        "accept",
+        "begin",
+        "runs",
+        "progress",
+        "halt",
+        "done",
+        "failed",
+    ]
+    book: str = Field(min_length=1, max_length=128)
+    chapter: int = Field(default=1, ge=1, le=1000000)
+    count: int = Field(default=1, ge=1, le=1000)
+    start: int = Field(default=1, ge=1, le=1000000)
+    end: int | None = Field(default=None, ge=1, le=1000000)
+    origin: bool | None = None
+    limit: int = Field(default=6, ge=1, le=200)
+    offset: int = Field(default=0, ge=0, le=10000000)
+    hybrid: bool = True
+    query: str = Field(default="", max_length=2000)
+    text: str = Field(default="", max_length=300000)
+    brief: str = Field(default="", max_length=40000)
+    basis: str = Field(default="", max_length=250)
+    feedback: str = Field(default="", max_length=1600)
+    revision: int | None = Field(default=None, ge=0)
+    kind: str = Field(default="", max_length=20)
+    fact: dict | None = None
+    key: str = Field(default="", max_length=64)
+    rule: continuity.Rule | None = None
+    intent: continuity.Intent | None = None
+    op: Literal["add", "remove", "replace", "dismiss", "undo"] = "add"
+    slot: int | None = Field(default=None, ge=0)
+    proposal: int | None = Field(default=None, ge=1)
+    upload: str = Field(default="", max_length=64)
+    digest: str = Field(default="", max_length=64)
+    index: int = Field(default=0, ge=0, le=59)
+    auto_index: bool = True
+    job: str = Field(default="", max_length=64)
+    role: Literal["EXTRACT", "PLAN", "WRITE", "REVIEW"] = "EXTRACT"
+    model: str = Field(default="", max_length=256)
+    routes: dict | None = None
+    scores: list[StrictInt] | None = Field(default=None, max_length=5, strict=True)
+    pick: int | None = Field(default=None, ge=1, le=5)
+    run: str = Field(default="", max_length=64)
+    epoch: int | None = Field(default=None, ge=1)
+    renew: bool = False
+    audit: Audit | None = None
 
 
-@app.post('/memory')
-def handle(req: Request, authorization: str = Header(default='')):
-    if not secrets.compare_digest(authorization.encode(), ('Bearer '+os.environ['FORGE_TOKEN']).encode()):
-        raise HTTPException(401)
-    book = req.book
-    with connect() as db:
-        if req.action=='status':
-            return dict(latest=latest(db,book))
-        if req.action=='graph':
-            return state(db,book)
-        if req.action=='recall':
-            return {'hits':recall(db,book,req.query)}
-        if req.action=='reveal':
-            row = db.execute('SELECT models FROM fm_blind WHERE id=%s AND book=%s',(req.query,book)).fetchone()
-            if not row:
-                raise HTTPException(404)
-            return dict(models=row[0])
-        if req.action in ('draft','blind'):
-            if not req.brief.strip() or not req.query.strip():
-                raise HTTPException(422)
-            if req.action=='draft':
-                return draft(db,book,req.chapter,req.brief,req.query)
-            models,entries = draft(db,book,req.chapter,req.brief,req.query,True)
-            ticket = secrets.token_hex(16)
-            db.execute('INSERT INTO fm_blind VALUES(%s,%s,%s)',(ticket,book,models))
-            return dict(ticket=ticket,entries=entries)
-        if req.action=='record':
-            save(db,book,req.chapter,req.text)
-            db.commit()  # retain saved chapters even when a downstream model fails
-        vectors = sync(db,book)
-        memories = extract_pending(db,book) if os.getenv('EXTRACT_URL') else None
-        return dict(latest=latest(db,book),vectors=vectors,extracted=memories)
+class Bridge(BaseModel):
+    worker: str = Field(min_length=12, max_length=100)
+    models: list[str] = Field(default_factory=list, max_length=30)
+    id: str = Field(default="", max_length=64)
+    answer: str = Field(default="", max_length=1000000)
+    error: str = Field(default="", max_length=32)
+
+
+@app.post("/bridge/claim")
+def claim(req: Bridge):
+    return models.relay.claim(req.worker, req.models)
+
+
+@app.post("/bridge/reply")
+def reply(req: Bridge):
+    return {"accepted": models.relay.finish(req.worker, req.id, req.answer, req.error)}
+
+
+@app.get("/health")
+def health():
+    with pg.connect() as db:
+        row = db.execute("SELECT extversion FROM pg_extension WHERE extname='vector'").fetchone()
+    return dict(
+        version=VERSION,
+        pgvector=row[0] if row else None,
+        encoding="BGE-M3 INT8" if os.getenv("BGE_DIR") else "external",
+    )
+
+
+@app.post("/memory")
+def handle(req: Request):
+    a = req.action
+    book = req.book.strip()
+    if "\\u0000" in req.model_dump_json() or not book or (req.end and req.end < req.start):
+        raise ValueError("书名、章号或文本无效")
+    with pg.connect() as db:
+        if a == "books":
+            return {"books": pg.catalogue(db)}
+        if a == "status":
+            return dict(
+                **pg.status(db, book),
+                version=VERSION,
+                jobs=jobs.list_jobs(db, book)[:5],
+                budget=models.budget(db),
+                bridge=models.relay.online(),
+            )
+        if a == "chapter":
+            return pg.chapter(db, book, req.origin is not False, req.chapter)
+        if a == "graph":
+            if req.end is not None and req.origin is None:
+                raise ValueError("按章回溯需要指定原著或续作")
+            return lore.state(db, book, origin=req.origin, until=req.end)
+        if a == "timeline":
+            return lore.timeline(db, book, req.query, req.kind, req.origin, req.offset, req.limit)
+        if a == "review_queue":
+            return {"items": lore.proposals(db, book)}
+        if a == "edit":
+            if req.origin is None:
+                raise ValueError("请选择原著或续作")
+            return lore.edit(
+                db, book, req.origin, req.chapter, req.op, req.fact, req.slot, req.revision, req.proposal
+            )
+        if a == "style":
+            return writing.style(db, book)
+        if a == "recall":
+            warnings = []
+            hits = pg.recall(
+                db,
+                book,
+                req.query,
+                min(req.limit, 20),
+                req.hybrid,
+                origin=req.origin,
+                start=req.start,
+                end=req.end,
+                warnings=warnings,
+            )
+            return dict(hits=hits, warnings=warnings)
+        if a == "upload":
+            return jobs.piece(db, book, req.upload, req.index, req.count, req.text)
+        if a == "preview":
+            return manuscript.preview(jobs.uploaded(db, book, req.upload))
+        if a == "import":
+            return jobs.enqueue(
+                db, book, a, dict(upload=req.upload, digest=req.digest, index=req.auto_index)
+            )
+        if a == "jobs":
+            return {"jobs": jobs.list_jobs(db, book)}
+        if a in ("pause", "resume", "cancel"):
+            return jobs.control(db, book, req.job, a)
+        if a in ("index", "extract"):
+            params = dict(origin=req.origin, start=req.start, end=req.end) if a == "extract" else {}
+            return jobs.enqueue(db, book, a, params)
+        if a == "card":
+            return continuity.card(db, book)
+        if a == "rule":
+            return continuity.change(db, book, req.rule)
+        if a == "archive_rule":
+            return continuity.change(db, book, key=req.key)
+        if a == "propose":
+            return continuity.propose(db, book, req.intent)
+        if a in ("withdraw", "accept"):
+            return continuity.decide(db, book, req.key, a == "accept")
+        if a == "runs":
+            trials = [
+                dict(ticket=ticket, chapter=n, scored=scored, revealed=revealed)
+                for ticket, n, scored, revealed in db.execute(
+                    """SELECT id,chapter,scores IS NOT NULL,revealed
+                    FROM fm_blind WHERE book=%s AND entries IS NOT NULL ORDER BY chapter DESC,id LIMIT 30""",
+                    (book,),
+                )
+            ]
+            receipts = [
+                r[0]
+                for r in db.execute(
+                    """SELECT audit FROM fm_chapter WHERE book=%s
+                     AND NOT origin AND audit IS NOT NULL ORDER BY n DESC LIMIT 20""",
+                    (book,),
+                )
+            ]
+            return dict(
+                runs=batch.rows(db, book),
+                trials=trials,
+                receipts=receipts,
+                requests=continuity.requests(db, book),
+            )
+        if a == "begin":
+            return batch.begin(db, book, req.chapter, req.count, req.query, req.run, req.renew)
+        if a in ("progress", "halt", "done", "failed"):
+            return batch.checkpoint(db, book, req.run, a, req.chapter, req.feedback, epoch=req.epoch)
+        if a == "models":
+            return models.info(db, book)
+        if a == "configure":
+            models.configure(db, book, req.routes)
+            return models.info(db, book)
+        if a in ("score", "reveal", "choose", "ballot"):
+            return writing.ballot(db, book, req.query, a, req.scores, req.pick)
+        with models.routing(db, book):
+            if a == "probe":
+                start = time.monotonic()
+                db.commit()
+                result = models.chat(
+                    req.role, '连接测试，请返回 {"ok":true}', dict(probe=True), req.model or None
+                )
+                if result.get("ok") is not True:
+                    raise ValueError("模型返回值未通过 JSON 连接测试")
+                return dict(
+                    ok=True, elapsed_ms=round(1000 * (time.monotonic() - start)), budget=models.budget(db)
+                )
+            if a in ("draft", "blind"):
+                if not db.execute("SELECT pg_try_advisory_lock(2049,hashtext(%s))", (book,)).fetchone()[
+                    0
+                ]:
+                    raise HTTPException(409, "本书已有生成任务")
+
+                def progress(step):
+                    if req.run:
+                        value = batch.checkpoint(
+                            db, book, req.run, "progress", req.chapter, epoch=req.epoch, phase=step
+                        )
+                        db.commit()
+                        if value["status"] != "running" or value["next"] != req.chapter:
+                            raise ValueError("批次已暂停或进度已更新")
+                        return value["attempt"]
+                    return 0
+
+                attempt = progress("context")
+                value = story.draft(
+                    db,
+                    book,
+                    req.chapter,
+                    req.brief,
+                    req.query,
+                    a == "blind",
+                    basis=req.basis,
+                    feedback=req.feedback,
+                    revision=req.revision or 0,
+                    progress=progress,
+                    attempt=attempt,
+                )
+                if a == "blind":
+                    return writing.start_blind(db, book, req.chapter, *value)
+                return value
+            if a == "record":
+                cid = pg.save(db, book, req.chapter, req.text)
+                if req.audit:
+                    if req.audit.chapter != req.chapter or not req.audit.reviewed:
+                        raise ValueError("定稿检查记录与章号不符")
+                    db.execute(
+                        "UPDATE fm_chapter SET audit=%s WHERE id=%s AND audit IS NULL",
+                        (Jsonb(req.audit.model_dump()), cid),
+                    )
+                db.commit()  # Subsequent failures must never erase a saved chapter.
+            vectors = pg.sync(db, book, continuation=req.chapter if a == "record" else None)
+            memories = None
+            if a == "record" and models.selected()["EXTRACT"]:
+                memories = story.extract_pending(
+                    db, book, origin=False, start=req.chapter, end=req.chapter
+                )
+            return dict(latest=pg.latest(db, book), vectors=vectors, extracted=memories)

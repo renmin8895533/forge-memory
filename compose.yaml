@@ -15,6 +15,7 @@ services:
       timeout: 3s
       retries: 30
   api:
+    image: forge-memory-api:latest
     build:
       context: .
       dockerfile: deploy/Dockerfile
@@ -35,6 +36,11 @@ services:
       - ./models:/models:ro
       - ./books:/books:ro
     cpus: 2
+    stop_grace_period: 30s
+    cap_drop: [ALL]
+    read_only: true
+    tmpfs:
+      - /tmp:rw,nosuid,noexec,size=64m
     security_opt:
       - no-new-privileges:true
 volumes:

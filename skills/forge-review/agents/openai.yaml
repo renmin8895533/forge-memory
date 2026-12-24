@@ -1,0 +1,3 @@
+interface:
+  display_name: "Forge Review"
+  short_description: "根据原文章段和原生扫描，逐项复核续写草稿并给出有证据的修改意见"
