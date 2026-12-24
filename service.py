@@ -18,6 +18,7 @@ import atelier
 import batch
 import continuity
 import hosted
+import hub, roster, vault
 import jobs
 import lore
 import manuscript
@@ -27,7 +28,7 @@ import speed
 import story
 import writing
 
-VERSION = "0.9.0"
+VERSION = "1.4.0"
 
 
 @asynccontextmanager
@@ -41,6 +42,9 @@ async def lifespan(app):
     stop = Event()
     reaper = Thread(target=speed.maintain, args=(stop,), daemon=True, name="forge-idle")
     reaper.start()
+    snapshots = Thread(target=vault.maintain, args=(stop,), daemon=True)
+    if worker:
+        snapshots.start()
     if worker:
         worker.start()
     try:
@@ -117,6 +121,9 @@ class Request(BaseModel):
         "index",
         "outline",
         "library",
+        "canvas",
+        "notebook",
+        "create_task",
         "performance",
         "desk",
         "project",
@@ -192,7 +199,7 @@ class Request(BaseModel):
     target: int = Field(default=0, ge=0, le=12000)
     revise: bool = False
     job: str = Field(default="", max_length=64)
-    role: Literal["EXTRACT", "PLAN", "WRITE", "REVIEW"] = "EXTRACT"
+    role: Literal["EXTRACT", "PLAN", "WRITE", "REVIEW", "STYLE", "READER", "REVISE", "CHIEF"] = "EXTRACT"
     model: str = Field(default="", max_length=256)
     routes: dict | None = None
     scores: list[StrictInt] | None = Field(default=None, max_length=5, strict=True)
@@ -239,13 +246,20 @@ def handle(req: Request):
     if "\\u0000" in req.model_dump_json() or not book or (req.end and req.end < req.start):
         raise ValueError("书名、章号或文本无效")
     with pg.connect() as db:
+        if a in ("canvas", "notebook", "create_task"):
+            return hub.dispatch(db, book, req)
         if a == "books":
             return {"books": pg.catalogue(db)}
         if a == "performance":
             speed.configure(db, req.mode)
             return speed.info(book)
         if a == "library":
-            return hosted.report(db, book)
+            report = hosted.report(db, book)
+            report["lens"] = db.execute(
+                "SELECT count(*) FROM fm_lens l JOIN fm_chapter c ON c.id=l.chapter WHERE book=%s AND origin",
+                (book,),
+            ).fetchone()[0]
+            return report
         if a == "desk":
             return hosted.native("desk", book, chapter=req.chapter)
         if a == "project":
@@ -286,9 +300,7 @@ def handle(req: Request):
             source = atelier.manuscript(db, book, req.key)["data"]["text"] if req.key else ""
             if a == "inspect":
                 reference = (
-                    "\n".join(s for _, s in atelier.excerpt(db, book, req.start))
-                    if req.origin
-                    else source
+                    "\n".join(s for _, s in atelier.excerpt(db, book, req.start)) if req.origin else source
                 )
                 return atelier.diagnostics(value, reference, req.mode)
             key = atelier.put(
@@ -359,9 +371,7 @@ def handle(req: Request):
                 db,
                 book,
                 a,
-                dict(
-                    upload=req.upload, digest=req.digest, index=req.auto_index, outline=req.auto_outline
-                ),
+                dict(upload=req.upload, digest=req.digest, index=req.auto_index, outline=req.auto_outline),
             )
         if a == "jobs":
             return {"jobs": jobs.list_jobs(db, book)}
@@ -435,7 +445,9 @@ def handle(req: Request):
         if a == "models":
             return models.info(db, book)
         if a == "configure":
-            models.configure(db, book, req.routes)
+            models.configure(db, book, req.routes or {})
+            if req.fact is not None:
+                roster.save(db, book, req.fact, {n for r in models.ROLES for n in models.allowed(r)})
             return models.info(db, book)
         if a in ("score", "reveal", "choose", "ballot"):
             return writing.ballot(db, book, req.query, a, req.scores, req.pick)
@@ -452,9 +464,7 @@ def handle(req: Request):
                     ok=True, elapsed_ms=round(1000 * (time.monotonic() - start)), budget=models.budget(db)
                 )
             if a in ("draft", "blind"):
-                if not db.execute("SELECT pg_try_advisory_lock(2049,hashtext(%s))", (book,)).fetchone()[
-                    0
-                ]:
+                if not db.execute("SELECT pg_try_advisory_lock(2049,hashtext(%s))", (book,)).fetchone()[0]:
                     raise HTTPException(409, "本书已有生成任务")
 
                 def progress(step):
@@ -498,7 +508,5 @@ def handle(req: Request):
             vectors = pg.sync(db, book, continuation=req.chapter if a == "record" else None)
             memories = None
             if a == "record" and models.selected()["EXTRACT"]:
-                memories = story.extract_pending(
-                    db, book, origin=False, start=req.chapter, end=req.chapter
-                )
+                memories = story.extract_pending(db, book, origin=False, start=req.chapter, end=req.chapter)
             return dict(latest=pg.latest(db, book), vectors=vectors, extracted=memories)

@@ -45,12 +45,13 @@ def init(db):
     import atelier
     import continuity
     import jobs
+    import hub
     import lore
     import model_router
     import reading
     import writing
 
-    for module in (jobs, lore, model_router, writing, continuity, reading, atelier):
+    for module in (jobs, lore, model_router, writing, continuity, reading, atelier, hub):
         module.init(db)
 
 
@@ -140,9 +141,7 @@ def ingest(db, book, text):
     digest = hashlib.sha256("".join(chapters).encode()).hexdigest()
     db.execute("SELECT pg_advisory_xact_lock(hashtext(%s))", (book,))
     source = db.execute("SELECT digest,chapters FROM fm_source WHERE book=%s", (book,)).fetchone()
-    existing = db.execute(
-        "SELECT count(*) FROM fm_chapter WHERE book=%s AND origin", (book,)
-    ).fetchone()[0]
+    existing = db.execute("SELECT count(*) FROM fm_chapter WHERE book=%s AND origin", (book,)).fetchone()[0]
     if source and source != (digest, len(chapters)) or existing and existing != len(chapters):
         raise ValueError("原著已存在且版本不同，请改用新的书名")
     if not existing and latest(db, book):
@@ -247,9 +246,7 @@ def chapter(db, book, origin, n):
     ).fetchone()
     if not row:
         raise LookupError("章节不存在")
-    paras = db.execute(
-        "SELECT pos,body FROM fm_para WHERE chapter=%s ORDER BY pos", (row[0],)
-    ).fetchall()
+    paras = db.execute("SELECT pos,body FROM fm_para WHERE chapter=%s ORDER BY pos", (row[0],)).fetchall()
     changes = [
         dict(revision=v, op=op, created=ts.isoformat())
         for v, op, ts in db.execute(

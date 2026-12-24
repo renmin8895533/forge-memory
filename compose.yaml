@@ -38,6 +38,7 @@ services:
       FORGE_CACHE_IDLE_SECONDS: ${FORGE_CACHE_IDLE_SECONDS:-}
       RAYON_NUM_THREADS: "2"
       OPENBLAS_NUM_THREADS: "1"
+      FORGE_SNAPSHOTS: /snapshots
       FORGE_NATIVE_ROUTES: /run/forge/models.json
       FORGE_PROJECTS: /work
     env_file: model.env
@@ -45,6 +46,7 @@ services:
       - ./models:/models:ro
       - ./books:/books:ro
       - ../forge-state/projects:/work
+      - ../forge-state/recovery:/snapshots
       - ../forge-state/secrets:/run/forge:ro
     cpus: ${FORGE_CPUS:-3}
     stop_grace_period: 30s

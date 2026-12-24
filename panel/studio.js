@@ -59,6 +59,7 @@ export function studio(ui) {
   const reset = () => {
     report = last = draft = copiedPlan = null
     at = 1
+    previous = []
     needle = ''
     nextChapter = jumpTo = historyPage = 0
   }
@@ -137,6 +138,7 @@ export function studio(ui) {
       '<div class="tracks">' +
       track('全书向量化', s.indexed, s.paragraphs, '段') +
       track('本地大纲提炼', m.mapped, m.chapters, '章', m.preface ? '另含卷首' : '') +
+      track('场景拆解', report.lens || 0, s.source, '篇') +
       track('模型精读', m.refined, m.total, '篇') +
       track('结构化记忆', s.extracted, s.source + s.latest, '篇') +
       '</div>' +
@@ -148,10 +150,16 @@ export function studio(ui) {
       (perf
         ? hint(
             (modes[perf.mode] || '均衡') +
-              ' · BGE ' + (perf.model_loaded ? '已加载' : '待机') +
+              ' · BGE ' +
+              (perf.model_loaded ? '已加载' : '待机') +
               (perf.cached ? ' · 本书已缓存' : '') +
-              ' · 向量缓存 ' + (perf.cache_bytes / 1048576).toFixed(1) + ' / ' +
-              perf.capacity_mb + ' MiB · 命中 ' + perf.hits + ' 次 · 分词与文风 ' +
+              ' · 向量缓存 ' +
+              (perf.cache_bytes / 1048576).toFixed(1) +
+              ' / ' +
+              perf.capacity_mb +
+              ' MiB · 命中 ' +
+              perf.hits +
+              ' 次 · 分词与文风 ' +
               (perf.text_engine === 'rust' ? 'Rust' : 'Python'),
           )
         : '') +
@@ -186,11 +194,15 @@ export function studio(ui) {
       select('运行模式', 'perf', choices, p.mode) +
         stack(details.join('')) +
         note('设置对所有书生效，重启后保留。释放缓存不会删除索引，再次检索时按需加载。') +
-        btn('保存模式', async () => {
-          const mode = input('perf')
-          await ask('performance', { mode })
-          await refresh('已切换到' + labels[mode] + '模式')
-        }, 'primary'),
+        btn(
+          '保存模式',
+          async () => {
+            const mode = input('perf')
+            await ask('performance', { mode })
+            await refresh('已切换到' + labels[mode] + '模式')
+          },
+          'primary',
+        ),
     )
   }
   function dashboard() {
@@ -223,10 +235,34 @@ export function studio(ui) {
     }
     return value
   }
-  function readAt(n, query = '') {
-    at = Math.max(1, n)
-    needle = query
-    return navigate('reading')
+  let previous = []
+  async function readAt(n, query = '', direction = 0) {
+    const root = $('#atlas-root')
+    if (!root || root.hasAttribute('aria-busy')) return
+    root.setAttribute('aria-busy', 'true')
+    try {
+      const start = Math.max(1, Math.min(n, report.map.total || 1))
+      const page = await ask('reading', { start, limit: 6, query })
+      if (!root.isConnected) return
+      if (direction > 0) previous.push(at)
+      else if (direction < 0) previous.pop()
+      else previous = []
+      at = start
+      needle = query
+      const scroll = $('#atlas-left').scrollTop
+      const next = document.createElement('template')
+      next.innerHTML = atlas(page)
+      const incoming = next.content.firstElementChild
+      for (const id of ['atlas-nav', 'atlas-left', 'atlas-pages']) {
+        const old = $('#' + id, root)
+        ui.release(old)
+        old.replaceWith($('#' + id, incoming))
+      }
+      $('#atlas-left').scrollTop = scroll
+      if (matchMedia('(max-width: 900px)').matches) $('#atlas-nav').scrollIntoView({ block: 'start' })
+    } finally {
+      root.removeAttribute('aria-busy')
+    }
   }
   function cite(n, pos, q) {
     return btn(
@@ -342,6 +378,10 @@ export function studio(ui) {
     const m = report.map
     if (at > m.total) at = 1
     const page = await ask('reading', { start: at, limit: 6, query: needle })
+    return atlas(page)
+  }
+  function atlas(page) {
+    const m = report.map
     const segment = m.arcs.find((a) => at >= a.start && at <= a.end)
     const controls = wrap(
       btn(
@@ -407,24 +447,23 @@ export function studio(ui) {
       '',
       'time',
     )
-    const pager = () =>
-      wrap(
-        (at > 1
-          ? btn(
-              needle ? '首组结果' : '上一组',
-              () => readAt(needle ? 1 : Math.max(ordinal(1), at - 6), needle),
-              'small',
-              'left',
-            )
-          : '') + (page.next ? btn('下一组', () => readAt(page.next, needle), 'small', 'arrow') : ''),
-      )
+    const fallback = at > ordinal(1) && !needle ? Math.max(ordinal(1), at - 6) : 0
+    const before = previous.at(-1) || fallback
+    const pager = wrap(
+      (before ? btn('上一页', () => readAt(before, needle, -1), 'small', 'left') : '') +
+        chip(page.items.length ? '本页 ' + page.items.length + ' 章' : '暂无结果') +
+        (page.next ? btn('下一页', () => readAt(page.next, needle, 1), 'small', 'arrow') : ''),
+    )
     return (
-      dashboard() +
-      split(controls, pager()) +
-      '<div class="atlas">' +
-      stack(filter + rhythm) +
-      stack((page.items.map(mapItem).join('') || note('暂无对应提纲。')) + pager()) +
-      '</div>'
+      '<div id="atlas-root"><div id="atlas-nav">' +
+      split(controls, pager) +
+      '</div>' +
+      '<div class="atlas"><div class="stack" id="atlas-left" tabindex="0" aria-label="全书节奏与定位">' +
+      rhythm +
+      filter +
+      '</div><div class="stack" id="atlas-pages" tabindex="0" aria-label="章节摘纲" aria-live="polite">' +
+      (page.items.map(mapItem).join('') || note('暂无对应提纲。')) +
+      '</div></div></div>'
     )
   }
 
@@ -834,7 +873,7 @@ export function studio(ui) {
           chip('已定稿 ' + state.saved.length + ' 章') +
           chip('已批准 ' + state.approved.length + ' 章'),
       ) + hint('续作独立编号，下一章为第 ' + (status().latest + 1) + ' 章'),
-      jump('writing', '盲评与历史批次', 'bare small', 'arrow'),
+      jump('writing', 'DSH 交接与历史批次', 'bare small', 'arrow'),
     )
     const navigator = wrap(
       field('续作章号', 'edit-number', chapter, digits) +
@@ -924,7 +963,6 @@ export function studio(ui) {
     const latest = report.jobs.find((j) => j.kind === 'audition' && j.params.ticket)
     return (
       header +
-      dashboard() +
       '<div class="columns writing-desk">' +
       stack(plan + outline) +
       stack(

@@ -10,11 +10,19 @@ import urllib.request
 def main():
     data = json.loads(sys.stdin.buffer.read(180000))
     allowed = (
-        "books status library reading map recall chapter timeline graph style card desk jobs "
+        "canvas books status library reading map recall chapter timeline graph style card desk jobs "
         "runs versions manuscript inspect propose keep outline"
     ).split()
     if not isinstance(data, dict) or data.get("action") not in allowed:
         raise ValueError("不支持的代理操作")
+    if data.get("action") == "canvas" and data.get("kind") not in (
+        "study",
+        "skills",
+        "marks",
+        "branch",
+        "audit",
+    ):
+        raise ValueError("不支持的代理页面")
     req = urllib.request.Request(
         "http://127.0.0.1:8765/memory",
         json.dumps(data, ensure_ascii=False).encode(),

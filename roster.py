@@ -1,0 +1,171 @@
+"""Public model metadata, per-book overrides and accounting. No URL or secret in API results."""
+
+import os, json, math
+from pathlib import Path
+from contextvars import ContextVar
+from psycopg.types.json import Jsonb
+
+SETTINGS = ContextVar("book_settings", default={})
+CHAPTER = ContextVar("current_chapter", default=None)
+EXTRA = {"STYLE": "REVIEW", "READER": "REVIEW", "REVISE": "WRITE", "CHIEF": "REVIEW"}
+EFFORTS = ("off", "none", "minimal", "low", "medium", "high", "xhigh", "max")
+
+
+def bundle():
+    path = os.getenv("FORGE_NATIVE_ROUTES")
+    if not path:
+        return {}
+    f = Path(path).with_name("dsh.json")
+    if not f.exists():
+        return {}
+    try:
+        if f.stat().st_mode & 0o077:
+            raise ValueError
+        data = json.loads(f.read_text("utf-8"))
+        if not isinstance(data["catalog"], dict) or not isinstance(data["routes"], dict):
+            raise ValueError
+        return data
+    except (ValueError, OSError, KeyError, TypeError):
+        raise ValueError("DSH 目录或文件权限异常") from None
+
+
+def init(db):
+    db.execute("""
+    CREATE TABLE IF NOT EXISTS fm_options(book text primary key,data jsonb NOT NULL);
+    ALTER TABLE fm_calls ADD COLUMN IF NOT EXISTS chapter int;
+    ALTER TABLE fm_calls ADD COLUMN IF NOT EXISTS input_tokens int;
+    ALTER TABLE fm_calls ADD COLUMN IF NOT EXISTS output_tokens int;
+    ALTER TABLE fm_calls ADD COLUMN IF NOT EXISTS amount numeric;
+    ALTER TABLE fm_calls ADD COLUMN IF NOT EXISTS allowance numeric;
+    CREATE INDEX IF NOT EXISTS fm_usage ON fm_calls(book,started DESC);
+    """)
+
+
+def load(db, book):
+    row = db.execute("SELECT data FROM fm_options WHERE book=%s", (book,)).fetchone()
+    return row[0] if row else {}
+
+
+def public(db, book, names):
+    meta = bundle().get("catalog", {})
+    catalog = {}
+    for alias in names:
+        item = meta.get(alias, {})
+        catalog[alias] = {
+            k: item[k]
+            for k in ("provider", "display", "label", "protocol", "context", "output", "efforts")
+            if k in item
+        }
+    return dict(catalog=catalog, settings=load(db, book))
+
+
+def save(db, book, data, names):
+    if not isinstance(data, dict) or set(data) - {"profiles", "daily", "fallback", "daily_cost", "genre"}:
+        raise ValueError("设置字段无效")
+    result = load(db, book)
+    catalog = bundle().get("catalog", {})
+    if not isinstance(data.get("profiles", {}), dict):
+        raise ValueError("参数须为对象")
+    for name, params in data.get("profiles", {}).items():
+        if name not in names or not isinstance(params, dict):
+            raise ValueError("未知模型")
+        item = catalog.get(name, {})
+        allowed = {
+            "context": (1024, 4000000),
+            "output": (128, 512000),
+            "temperature": (0, 2),
+            "input_price": (0, 1000000),
+            "output_price": (0, 1000000),
+        }
+        clean = {}
+        for k, v in params.items():
+            if v is None or v == "":
+                continue
+            if k == "effort":
+                if v not in EFFORTS or v not in (item.get("efforts") or EFFORTS):
+                    raise ValueError("不支持的思考强度")
+            elif k in allowed:
+                low, high = allowed[k]
+                if k in ("context", "output"):
+                    high = min(high, item.get(k) or high)
+                    if type(v) != int:
+                        raise ValueError("Token 限额须为整数")
+                if type(v) not in (int, float) or not low <= v <= high:
+                    raise ValueError(f"{k} 超出范围 {low}–{high}")
+            else:
+                raise ValueError("不支持的模型参数")
+            clean[k] = v
+        if clean.get("output", 0) >= (clean.get("context") or item.get("context") or 4000000):
+            raise ValueError("输出上限必须小于上下文")
+        result.setdefault("profiles", {})[name] = clean
+    if "fallback" in data:
+        f = data["fallback"]
+        if not isinstance(f, dict) or any(
+            not isinstance(v, str) or k not in names or v not in names or v == k for k, v in f.items()
+        ):
+            raise ValueError("备用模型须不同")
+        result["fallback"] = f
+    for k in ("daily", "daily_cost"):
+        if k in data:
+            if (
+                type(data[k]) not in (float, int)
+                or not 0 <= data[k] <= 1e7
+                or (k == "daily" and type(data[k]) != int)
+            ):
+                raise ValueError("请检查每日预算")
+            result[k] = data[k]
+    if "genre" in data:
+        if not isinstance(data["genre"], str) or len(data["genre"]) > 36:
+            raise ValueError("类型名过长")
+        result["genre"] = data["genre"].strip()
+    db.execute(
+        "INSERT INTO fm_options VALUES(%s,%s) ON CONFLICT(book) DO UPDATE SET data=excluded.data",
+        (book, Jsonb(result)),
+    )
+
+
+def tune(task):
+    profile = SETTINGS.get().get("profiles", {}).get(task.model, {})
+    meta = bundle().get("catalog", {}).get(task.model, {})
+    task.settings = profile
+    context = profile.get("context") or meta.get("context")
+    output = profile.get("output") or task.max_tokens
+    if meta.get("output"):
+        output = min(output, meta["output"])
+    # Explicit window is a conservative admission limit, never truncate the source silently.
+    if context:
+        room = context - math.ceil(len((task.system + task.prompt).encode()) / 2) - 128
+        if room < 128:
+            raise ValueError("输入超出模型上下文预算，请缩短素材或调高上下文")
+        output = min(room, output)
+    task.max_tokens = output
+
+
+def cost(profile, a, b):
+    if a is not None and b is not None and all(k in profile for k in ("input_price", "output_price")):
+        return (profile["input_price"] * a + profile["output_price"] * b) / 1_000_000
+    return None
+
+
+def enforce(db, book, model, task=None):
+    opts = load(db, book)
+    if not (opts.get("daily") or opts.get("daily_cost")):
+        return
+    count, spent = db.execute(
+        """SELECT count(*),coalesce(sum(coalesce(amount,allowance)),0) FROM fm_calls WHERE book=%s
+          AND started>=date_trunc('day',now() AT TIME ZONE 'Asia/Shanghai') AT TIME ZONE 'Asia/Shanghai'""",
+        (book,),
+    ).fetchone()
+    if opts.get("daily") and count >= opts["daily"]:
+        raise ValueError("本书今日请求已达上限")
+    if opts.get("daily_cost"):
+        if cost(opts.get("profiles", {}).get(model, {}), 0, 0) is None:
+            raise ValueError("已设置费用上限，需先设置模型单价")
+        if task is None:
+            raise ValueError("缺少模型费用估算参数")
+        estimate = cost(
+            opts["profiles"][model], len((task.system + task.prompt).encode()) + 128, task.max_tokens
+        )
+        if float(spent) + estimate > opts["daily_cost"]:
+            raise ValueError("本书今日剩余预算不足，请调整输出上限或费用预算")
+        return estimate

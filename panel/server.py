@@ -22,6 +22,8 @@ PREFIX = "/forge/"
 STATIC = {
     "": "index.html",
     "app.js": "app.js",
+    "workspace.js": "workspace.js",
+    "workspace.css": "workspace.css",
     "studio.js": "studio.js",
     "studio.css": "studio.css",
     "style.css": "style.css",
@@ -29,13 +31,13 @@ STATIC = {
     "mark.svg": "mark.svg",
 }
 READ = frozenset(
-    "status books chapter graph timeline review_queue card style recall jobs runs models ballot library reading map desk versions manuscript inspect".split()
+    "canvas status books chapter graph timeline review_queue card style recall jobs runs models ballot library reading map desk versions manuscript inspect".split()
 )
 WRITE = frozenset(
-    "edit upload preview import index outline project keep pause cancel rule archive_rule propose withdraw score choose reveal halt configure performance".split()
+    "notebook edit upload preview import index outline project keep pause cancel rule archive_rule propose withdraw score choose reveal halt configure performance".split()
 )
 BILLABLE = frozenset(
-    ["probe", "extract", "resume", "refine", "workshop", "serial", "audition", "reconcile"]
+    ["create_task", "probe", "extract", "resume", "refine", "workshop", "serial", "audition", "reconcile"]
 )
 TTL = 8 * 3600
 IDLE = 45 * 60

@@ -15,7 +15,23 @@ try {
   )
   const skills = []
   assert(registerNovelSkill({ skills: { register: (def) => skills.push(def.name) } }))
-  assert.deepEqual(skills, ['novel', 'forge-continuity', 'forge-review'])
+  assert.deepEqual(skills, [
+    'novel',
+    'forge-continuity',
+    'forge-review',
+    'forge-deconstruct',
+    'forge-style',
+    'forge-character',
+    'forge-world',
+    'forge-plot',
+    'forge-suspense',
+    'forge-combat',
+    'forge-rewrite',
+    'forge-humanize',
+    'forge-reader',
+    'forge-evaluate',
+    'forge-learn',
+  ])
   console.log('skills', skills.join(', '))
   await call('novel_project', { action: 'init', book })
   await assert.rejects(

@@ -4,6 +4,9 @@ import { remote } from './forge-connection.js'
 
 const direct = new Set([
   'books',
+  'canvas',
+  'notebook',
+  'create_task',
   'status',
   'reading',
   'map',
@@ -58,6 +61,10 @@ export async function handleMemory(req, res, segments, api) {
     const { action } = payload
     const book = (payload.book = assertBookName(payload.book))
     let value
+    if (action === 'create_task') {
+      if (payload.confirm !== true) throw Error('请先明确确认模型调用')
+      delete payload.confirm
+    }
     if (direct.has(action)) {
       value = await remote(payload)
     } else if (native.has(action) || action === 'accept') {

@@ -1,10 +1,19 @@
-# Forge Memory · 长篇小说记忆库 v0.9.0
+# Forge Memory · 长篇小说记忆库 v1.4.0
 
 为长篇原著提供记忆、查证、改写和连续写作。N100 独立运行 PostgreSQL、pgvector、BGE-M3 INT8、模型路由和 [DSH 小说锻炉](https://github.com/huangziyuan-general/dsh-novel-forge) 原生工具。手机或浏览器通过 HTTPS 控制，Windows DSH 和 Codex 可以继续调用同一个书库。
 
 [工作台与代理](WORKBENCH.md) · [部署与回滚](N100.md) · [验收与复现](ACCEPTANCE.md) · [续写前查证](skills/forge-continuity/SKILL.md) · [定稿审读](skills/forge-review/SKILL.md)
 
-## v0.9.0 升级要点
+## v1.4.0 创作工作台
+
+- 在「模型与路由」按书管理 DSH 提供商、推理强度、上下文、输出预算、温度、备用通道和八个角色。服务端直连可脱离桌面。仅在 DSH 登录的模型需桥接在线。
+- 「大纲与精读」就地翻页，桌面两栏独立滚动。「拆书与文风」比较三个时期、查找场景与线索并跳转原段。
+- 在「分支写作」选择起章与创作方式。可平行试稿、逐段精修、确认作者偏好并导出定稿。「原著盲评」以留出的原文作为匿名对照。
+- 「任务中心」提供本地任务预约、调用统计和增量快照。新增 12 个[专用技能](skills/)，与原有两项并用。
+
+[使用方法](WORKBENCH.md) · [同步模型与恢复备份](N100.md) · [版本记录](CHANGELOG.md)
+
+## 索引与性能
 
 N100 上的 BGE-M3 按实际 Token 数排列待处理段落，每批 8 段。Compose 默认分配 3 个 CPU、3 个推理线程。新建书库使用 pgvector 的 `halfvec(1024)` 存储，检索精排和本地大纲计算仍使用 FP32。
 

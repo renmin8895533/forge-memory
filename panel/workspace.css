@@ -1,0 +1,441 @@
+/* Workbench and reader layout */
+:root {
+  --forest: #135d50;
+  --ink: #173630;
+  --bg: #f4f5ef;
+  --muted: #60736d;
+  --line: #dfe6de;
+  --mist: #edf4ed;
+}
+html {
+  scrollbar-gutter: stable;
+}
+aside {
+  padding-top: 22px;
+  scrollbar-width: thin;
+  scrollbar-color: #4c7066 transparent;
+}
+aside nav {
+  gap: 1px;
+  margin-bottom: 16px;
+}
+aside nav small {
+  margin: 14px 12px 4px;
+  color: #acc4b5;
+  letter-spacing: 0.14em;
+}
+aside nav button {
+  padding: 8px 14px;
+  font-size: 14px;
+  line-height: 1.4;
+  border-radius: 9px;
+}
+aside .brand img {
+  width: 36px;
+}
+aside .bookchoice {
+  margin: 18px 0 4px;
+}
+aside nav button.active {
+  background: #296055;
+  color: #fff8df;
+}
+header {
+  height: 66px;
+  gap: 12px;
+  background: var(--paper);
+}
+header .quick {
+  width: min(300px, 27vw);
+}
+header .icon.back {
+  border: 1px solid var(--line);
+  border-radius: 50%;
+}
+header h1 {
+  white-space: nowrap;
+}
+#view {
+  padding-top: 22px;
+}
+#view > .stack {
+  gap: 18px;
+}
+.box,
+.tile {
+  border-radius: 16px;
+  box-shadow: 0 2px 5px #17363003;
+  min-width: 0;
+}
+.box .title h2 {
+  font-size: 17px;
+  letter-spacing: 0.02em;
+}
+.box .entry,
+.box label,
+.stack > *,
+.three > *,
+.columns > * {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.box label:has(select) {
+  max-width: 100%;
+}
+button {
+  touch-action: manipulation;
+}
+button:focus-visible,
+summary:focus-visible,
+[tabindex]:focus-visible {
+  outline: 2px solid var(--gold);
+  outline-offset: 2px;
+}
+.fold {
+  border-bottom: 1px solid var(--line);
+  padding: 7px 0;
+}
+.fold:last-child {
+  border: 0;
+}
+.fold summary {
+  font-size: 14px;
+  font-weight: 550;
+  color: var(--ink);
+  cursor: pointer;
+  padding: 6px 0;
+}
+.fold summary::marker {
+  color: var(--forest);
+}
+.fold[open] summary {
+  margin-bottom: 9px;
+}
+.fold > .stack,
+.fold > .prose {
+  padding: 10px 0 15px;
+}
+.savebar {
+  position: sticky;
+  top: 0;
+  z-index: 3;
+  background: var(--bg);
+  padding: 9px 0;
+  border-bottom: 1px solid var(--line);
+}
+.prose {
+  font-family: var(--serif);
+  font-size: 17px;
+  line-height: 1.94;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+#manuscript textarea[name='manuscript'] {
+  min-height: 49vh;
+  font: 18px/2 var(--serif);
+  padding: 16px;
+  letter-spacing: 0.015em;
+}
+#manuscript.focus-write {
+  position: fixed;
+  inset: 0;
+  z-index: 15;
+  overflow-y: auto;
+  background: var(--paper);
+  padding: 30px max(5vw, calc((100vw - 810px) / 2));
+}
+#manuscript.focus-write label:not(:has([name='manuscript'])) {
+  display: none;
+}
+#manuscript.focus-write textarea[name='manuscript'] {
+  height: 70dvh;
+}
+dialog.immersive {
+  width: 100vw;
+  max-width: none;
+  height: 100dvh;
+  max-height: none;
+  border-radius: 0;
+  border: 0;
+  background: var(--paper);
+}
+.immersive .dialog-body {
+  width: min(100%, 830px);
+  margin: auto;
+}
+.immersive details {
+  display: none;
+}
+.immersive .reader {
+  font-size: clamp(18px, 2vw, 22px);
+  line-height: 2.05;
+}
+.reader .annotate {
+  font: 12px/1.4 system-ui;
+  margin-left: 0.6em;
+  color: var(--muted);
+  padding: 3px;
+  text-indent: 0;
+}
+@media (hover: hover) {
+  .reader p:not(:hover) .annotate:not(:focus) {
+    opacity: 0;
+  }
+}
+#atlas-root {
+  display: grid;
+  min-height: 0;
+  min-width: 0;
+  gap: 14px;
+}
+#atlas-nav {
+  scroll-margin: 10px;
+}
+#atlas-root[aria-busy] #atlas-nav {
+  cursor: progress;
+}
+#atlas-root .atlas > .stack:first-child {
+  position: static;
+  top: auto;
+}
+#atlas-root .atlas {
+  min-width: 0;
+  min-height: 0;
+}
+#atlas-root .atlas .box {
+  padding: 19px;
+}
+#atlas-left .grid {
+  gap: 10px;
+}
+@media (min-width: 1251px) {
+  .tracks {
+    grid-template-columns: repeat(5, minmax(0, 1fr));
+  }
+}
+@media (min-width: 901px) {
+  main:has(#atlas-root) {
+    display: grid;
+    height: 100vh;
+    height: 100dvh;
+    grid-template-rows: auto minmax(0, 1fr);
+  }
+  #view:has(#atlas-root) {
+    padding-block: 17px 12px;
+    margin: 0 auto;
+    min-height: 0;
+    width: 100%;
+    height: 100%;
+  }
+  #view:has(#atlas-root) > .stack {
+    height: 100%;
+    grid-template-rows: minmax(0, 1fr);
+  }
+  #atlas-root {
+    height: 100%;
+    grid-template-rows: auto minmax(0, 1fr);
+  }
+  #atlas-root .atlas {
+    grid-template-columns: minmax(308px, 0.88fr) minmax(0, 1.55fr);
+    grid-template-rows: minmax(0, 1fr);
+    gap: 12px;
+  }
+  #atlas-root .atlas > .stack {
+    min-height: 0;
+    overflow-y: auto;
+    height: 100%;
+    padding-right: 5px;
+    scrollbar-gutter: stable;
+    scrollbar-width: thin;
+    scrollbar-color: #afc2b9 transparent;
+    overscroll-behavior-y: contain;
+    overflow-anchor: none;
+    grid-auto-rows: max-content;
+  }
+}
+@media (max-width: 900px) {
+  #atlas-root .atlas {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  #atlas-nav {
+    position: sticky;
+    top: 0;
+    z-index: 3;
+    background: var(--bg);
+    padding: 8px 0;
+  }
+  #atlas-nav button {
+    padding: 7px 10px;
+    font-size: 13px;
+  }
+  #atlas-root .atlas > .stack {
+    gap: 12px;
+  }
+}
+@media (max-width: 770px) {
+  header {
+    padding: 0 8px;
+    gap: 4px;
+    height: 56px;
+  }
+  header .quick {
+    width: auto;
+  }
+  header button.primary {
+    display: none;
+  }
+  header h1 {
+    font-size: 16px;
+  }
+  header button.icon,
+  header .theme {
+    min-width: 30px;
+    padding: 6px;
+  }
+  .box,
+  .tile {
+    border-radius: 12px;
+  }
+  #view {
+    padding: 14px 11px 48px;
+  }
+  #view > .stack {
+    gap: 13px;
+  }
+  #atlas-root .atlas .box {
+    padding: 15px;
+  }
+  input,
+  select,
+  textarea {
+    font-size: 16px;
+  }
+  button {
+    min-height: 36px;
+  }
+  .savebar .muted {
+    display: none;
+  }
+  .box .title {
+    flex-wrap: wrap;
+    gap: 9px;
+  }
+  .prose {
+    font-size: 16px;
+  }
+}
+@media (max-width: 420px) {
+  header .quick {
+    display: none;
+  }
+  header .theme {
+    font-size: 12px;
+  }
+  header h1 {
+    font-size: 15px;
+    letter-spacing: 0;
+  }
+  #atlas-nav > div {
+    gap: 7px;
+  }
+}
+:root.night {
+  color-scheme: dark;
+  --forest: #91d6bb;
+  --ink: #e2ede7;
+  --muted: #a1b9af;
+  --line: #314a42;
+  --bg: #101c19;
+  --paper: #182925;
+  --mist: #253c35;
+  --gold: #efbf81;
+  --red: #f2a799;
+}
+.night
+  :is(
+    header,
+    .box,
+    .tile,
+    dialog,
+    .dialog-head,
+    .atlas .leaf,
+    .entry,
+    button:not(.bare, .primary),
+    input,
+    textarea,
+    select,
+    kbd,
+    .node,
+    .track,
+    .meter,
+    .panel
+  ) {
+  background: var(--paper);
+  color: var(--ink);
+  border-color: var(--line);
+}
+.night aside nav button:not(.active),
+.night aside footer button {
+  background: transparent;
+  color: #d2e0d9;
+}
+.night aside nav button.active,
+.night button.primary {
+  background: #26715f;
+  color: #fff;
+  border-color: #26715f;
+}
+.night
+  :is(
+    .chip,
+    .note,
+    .muted,
+    .prose,
+    .reader,
+    .reader p,
+    .title h2,
+    .tile b,
+    .tile small,
+    .tile em,
+    label,
+    summary,
+    .dialog-head h2,
+    aside .bookchoice,
+    .entry b,
+    .track b,
+    .track small,
+    .login h1
+  ) {
+  color: var(--ink);
+}
+.night :is(.muted, .tile small, .track small) {
+  color: var(--muted);
+}
+.night :is(.chip, .note, .symbol, .found, .quick, .login, .tracks, .progress, .metric) {
+  background: var(--mist);
+  border-color: var(--line);
+}
+.night .hero {
+  background-color: #15312c;
+  background-blend-mode: multiply;
+}
+.night .hero:before {
+  background: linear-gradient(90deg, #193b32, #193b3255);
+}
+.night .hero :is(h1, p, small, .copy) {
+  color: #edf4e9;
+}
+.night .reader .found,
+.night mark {
+  background: #554127;
+  color: #ffe6c8;
+}
+.night .warn,
+.night .bad {
+  color: #ffc4ac;
+  background: #462e27;
+}
+.night .note,
+.night .entry {
+  border-color: var(--line);
+}

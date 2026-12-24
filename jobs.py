@@ -6,6 +6,7 @@ from threading import Event, Thread
 from psycopg.types.json import Jsonb
 
 import archive_pg as pg
+import novel, lens, roster, vault
 import atelier
 import batch
 import hosted
@@ -46,9 +47,7 @@ def piece(db, book, id, index, count, text):
                    AND NOT EXISTS (SELECT 1 FROM fm_job j WHERE j.params->>'upload'=u.id
                    AND j.status NOT IN ('complete','cancelled'))""")
         db.execute("INSERT INTO fm_upload(id,book,parts) VALUES(%s,%s,%s)", (id, book, count))
-    row = db.execute(
-        "SELECT parts FROM fm_upload WHERE id=%s AND book=%s FOR UPDATE", (id, book)
-    ).fetchone()
+    row = db.execute("SELECT parts FROM fm_upload WHERE id=%s AND book=%s FOR UPDATE", (id, book)).fetchone()
     if not row or row[0] != count:
         raise LookupError("无效的上传编号")
     if not db.execute(
@@ -116,6 +115,10 @@ def enqueue(db, book, kind, params):
         total = report["chapters"]
     elif kind == "index":
         total = pg.status(db, book)["remaining"]
+    elif kind == "lens":
+        total = len(lens.pending(db, book))
+    elif kind == "create":
+        total = novel.prepare(db, book, params)
     elif kind == "outline":
         total = len(reading.pending(db, book))
     elif kind in ("serial", "audition", "reconcile"):
@@ -153,9 +156,7 @@ def enqueue(db, book, kind, params):
 
 def control(db, book, id, action, renew=False):
     db.execute("SELECT pg_advisory_xact_lock(hashtext(%s))", (book,))
-    row = db.execute(
-        "SELECT status FROM fm_job WHERE book=%s AND id=%s FOR UPDATE", (book, id)
-    ).fetchone()
+    row = db.execute("SELECT status FROM fm_job WHERE book=%s AND id=%s FOR UPDATE", (book, id)).fetchone()
     if not row:
         raise LookupError("找不到任务")
     status = row[0]
@@ -202,6 +203,10 @@ class Paused(Exception):
 def execute(db, job, stopping):
     id, book, kind, params, done, total = job
 
+    if kind == "create":
+        done = 0
+    stamp = roster.CHAPTER.set(params.get("chapter"))
+
     def progress(delta):
         row = db.execute(
             """UPDATE fm_job SET done=least(total,%s),changed=now() WHERE id=%s
@@ -224,9 +229,7 @@ def execute(db, job, stopping):
                     db.execute(
                         "UPDATE fm_job SET done=total,status='complete',changed=now() WHERE id=%s", (id,)
                     )
-                    follow = enqueue(
-                        db, book, "index", {"outline": True} if params.get("outline") else {}
-                    )
+                    follow = enqueue(db, book, "index", {"outline": True} if params.get("outline") else {})
                     if params.get("outline") and not follow.get("total"):
                         enqueue(db, book, "outline", {})
                 elif params.get("outline"):
@@ -249,6 +252,12 @@ def execute(db, job, stopping):
             elif kind == "refine":
                 done = max(0, total - len(atelier.todo(db, book, **params)))
                 atelier.refine(db, book, progress=progress, **params)
+            elif kind == "lens":
+                done = max(0, total - len(lens.pending(db, book)))
+                lens.run(db, book, progress)
+            elif kind == "create":
+                done = 0
+                novel.execute(db, book, id, params, progress)
             elif kind == "workshop":
                 atelier.execute(db, book, id, params, progress)
             elif kind in ("serial", "audition", "reconcile"):
@@ -268,13 +277,17 @@ def execute(db, job, stopping):
             (reason, id),
         )
     db.commit()
+    roster.CHAPTER.reset(stamp)
+    vault.notify(kind, db.execute("select status from fm_job where id=%s", (id,)).fetchone()[0])
+    db.commit()
 
 
 def claim(db, extract=False):
+    db.execute("SELECT pg_advisory_xact_lock(874103,15)")
     row = db.execute(
         """UPDATE fm_job SET status='running',changed=now() WHERE id=(
-        SELECT id FROM fm_job WHERE status='queued' AND (kind IN ('extract','refine','workshop','serial','audition','reconcile'))=%s
-        ORDER BY created,id LIMIT 1 FOR UPDATE SKIP LOCKED)
+        SELECT id FROM fm_job WHERE status='queued' AND (due IS NULL OR due<=now()) AND (SELECT count(*) FROM fm_job WHERE status in ('running','pausing'))<coalesce((select value::int from fm_system where name='limit'),2) AND (kind IN ('extract','refine','workshop','serial','audition','reconcile','create'))=%s
+        ORDER BY priority DESC,created,id LIMIT 1 FOR UPDATE SKIP LOCKED)
         RETURNING id,book,kind,params,done,total""",
         (extract,),
     ).fetchone()
@@ -305,9 +318,9 @@ class Worker:
                     # A crashed worker left its last transaction rolled back. Never
                     # reissue a paid request without an explicit resume.
                     db.execute(
-                        """UPDATE fm_job SET status=CASE WHEN kind IN ('extract','refine','workshop','serial','audition','reconcile') OR status='pausing'
+                        """UPDATE fm_job SET status=CASE WHEN kind IN ('extract','refine','workshop','serial','audition','reconcile','create') OR status='pausing'
                                THEN 'paused' ELSE 'queued' END,changed=now() WHERE status IN ('running','pausing')
-                               AND (kind IN ('extract','refine','workshop','serial','audition','reconcile'))=%s""",
+                               AND (kind IN ('extract','refine','workshop','serial','audition','reconcile','create'))=%s""",
                         (extract,),
                     )
                     db.commit()

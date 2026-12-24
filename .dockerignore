@@ -1,6 +1,12 @@
 *
 !archive_pg.py
 !speed.py
+!roster.py
+!lens.py
+!hub.py
+!novel.py
+!vault.py
+!restore.py
 !textcore.py
 !native
 native/*

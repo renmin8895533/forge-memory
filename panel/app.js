@@ -1,3 +1,4 @@
+import { workspace } from './workspace.js'
 import { studio } from './studio.js'
 const $ = (q, root = document) => root.querySelector(q)
 const app = $('#app'),
@@ -53,16 +54,22 @@ const pages = {
   overview: ['作品总览', 'grid'],
   library: ['原著与索引', 'book'],
   reading: ['大纲与精读', 'scroll'],
+  study: ['拆书与文风', 'review'],
+  marks: ['书签与批注', 'thread'],
   search: ['原文检索', 'search'],
   graph: ['人物关系', 'nodes'],
   timeline: ['剧情时间线', 'time'],
   threads: ['伏笔追踪', 'thread'],
   review: ['记忆校订', 'review'],
   card: ['续写状态卡', 'card'],
-  desk: ['N100 创作台', 'pen'],
+  desk: ['创作台', 'pen'],
+  branches: ['分支写作', 'nodes'],
+  exams: ['原著盲评', 'review'],
   workshop: ['改写工坊', 'review'],
   writing: ['续写与盲测', 'pen'],
-  models: ['模型设置', 'settings'],
+  models: ['模型与路由', 'settings'],
+  skills: ['写作技能', 'card'],
+  ops: ['任务中心', 'db'],
 }
 const states = {
   queued: '排队中',
@@ -265,6 +272,8 @@ async function rpc(path, data) {
 }
 const ask = (action, args = {}) => rpc('request', { ...args, action, book: book || '书库' })
 const jobNames = {
+  lens: '全书拆解',
+  create: '分支写作与评审',
   import: '导入原著',
   index: '原文向量化',
   outline: '本地大纲提炼',
@@ -275,7 +284,7 @@ const jobNames = {
   audition: '匿名试写',
   reconcile: '同步定稿',
 }
-const studioUI = studio({
+const ui = {
   $,
   app,
   dialog,
@@ -311,9 +320,29 @@ const studioUI = studio({
   status: () => status,
   trial,
   jobs: jobNames,
-})
-function login() {
+  release(root) {
+    root.querySelectorAll('[data-id]').forEach((el) => handlers.delete(+el.dataset.id))
+  },
+}
+const studioUI = studio(ui)
+const space = workspace({ ...ui, studioUI })
+const trail = []
+const applyTheme = (night) => {
+  document.documentElement.classList.toggle('night', night)
+  try {
+    localStorage.setItem('forge-theme', night ? 'night' : 'day')
+  } catch {}
+}
+try {
+  applyTheme(localStorage.getItem('forge-theme') === 'night')
+} catch {}
+function clearBook() {
+  trail.length = 0
+  space.reset()
   studioUI.reset()
+}
+function login() {
+  clearBook()
   ++rev
   csrf = ''
   book = ''
@@ -356,7 +385,7 @@ async function start() {
   await navigate(book ? 'overview' : 'library')
 }
 async function changeBook(next) {
-  studioUI.reset()
+  clearBook()
   book = next
   cutoff = null
   groupOffset = 0
@@ -371,12 +400,13 @@ async function changeBook(next) {
 }
 function shell() {
   const toggle = () => $('aside').classList.toggle('open')
-  const group = { overview: '作品', graph: '故事记忆', card: '创作' }
+  const group = { overview: '书房', graph: '故事记忆', card: '创作', models: '工作室' }
   const links = Object.entries(pages)
+    .filter(([k]) => k !== 'writing')
     .map(
       ([key, [name, icon]]) =>
         (group[key] ? '<small>' + group[key] + '</small>' : '') +
-        jump(key, name, page === key ? 'active' : '', icon),
+        jump(key, name, (page === 'writing' ? 'desk' : page) === key ? 'active' : '', icon),
     )
     .join('')
   app.innerHTML =
@@ -406,6 +436,9 @@ function shell() {
     bind(toggle) +
     '></button><main><header>' +
     ib('菜单', 'menu', toggle, 'menu') +
+    (trail.length || page !== 'overview'
+      ? ib('返回上一页', 'left', () => navigate(trail.pop() || 'overview', false, true), 'back')
+      : '') +
     '<h1 class="grow">' +
     pages[page][0] +
     '</h1><button aria-label="检索原文" class="quick" ' +
@@ -413,16 +446,32 @@ function shell() {
     '>' +
     ico('search') +
     '<span class="grow">搜索原文、人物、情节</span><kbd>Ctrl K</kbd></button><span class="divider"></span>' +
+    btn(
+      document.documentElement.classList.contains('night') ? '日间' : '夜间',
+      (el) => {
+        applyTheme(!document.documentElement.classList.contains('night'))
+        el.textContent = document.documentElement.classList.contains('night') ? '日间' : '夜间'
+      },
+      'bare small theme',
+    ) +
     ib('刷新', 'refresh', () => navigate(page, true)) +
     btn('导入原著', openUpload, 'primary', 'upload') +
     '</header><div id="view"><div class="loading">正在读取书库…</div></div></main>'
+  const selected = $('nav .active')
+  if (selected && selected.offsetTop + selected.offsetHeight > $('aside').clientHeight)
+    $('aside').scrollTop = selected.offsetTop - 220
   $('#books').onchange = (ev) => {
     const value = ev.target.value
     ev.target.value = book
     use(() => (value ? changeBook(value) : openUpload()))
   }
 }
-async function navigate(next, preserve = false) {
+async function navigate(next, preserve = false, back = false) {
+  if (book && page !== next && !back && content() && $('#books') && $('#books').value === book) {
+    trail.push(page)
+    if (trail.length > 60) trail.shift()
+  }
+  space.stash()
   const id = ++rev,
     top = preserve ? window.scrollY : 0
   dialog.close()
@@ -462,7 +511,13 @@ async function navigate(next, preserve = false) {
     review,
     card,
     writing,
-    models,
+    models: space.models,
+    study: space.study,
+    skills: space.skills,
+    ops: space.ops,
+    branches: space.branches,
+    exams: space.exams,
+    marks: space.marks,
   }[next]
   const result = await render()
   if (id !== rev) return
@@ -475,7 +530,7 @@ async function navigate(next, preserve = false) {
     }
   }
   if (page === 'graph' && $('#person')) $('#person').onchange = (ev) => use(() => choose(ev.target.value))
-  if (['overview', 'library', 'desk', 'workshop', 'reading'].includes(page)) watch(id)
+  if (['overview', 'library', 'desk', 'workshop', 'reading', 'ops'].includes(page)) watch(id)
 }
 async function refresh(msg) {
   dialog.close()
@@ -661,19 +716,14 @@ async function overview() {
     stack(
       box('人物关系', network(graph), jump('graph', '查看图谱', 'bare small', 'arrow'), 'nodes') +
         box(
-          '记忆进度',
-          stack(
-            progress() +
-              split(
-                hint('结构化记忆覆盖 ' + s.extracted + ' / ' + total + ' 章'),
-                jump('library', '管理任务'),
-              ),
+          '写作入口',
+          wrap(
+            jump('study', '拆解原著', 'small', 'book') +
+              jump('branches', '新开分支', 'small', 'pen') +
+              jump('exams', '对照盲评', 'small', 'review'),
           ),
-          chip(
-            s.remaining ? '索引进行中' : s.paragraphs ? '索引完整' : '等待导入',
-            s.remaining ? 'warn' : '',
-          ),
-          'db',
+          '',
+          'pen',
         ),
     ) +
     stack(
@@ -759,6 +809,7 @@ async function preview() {
           cutoff = null
           groupOffset = 0
           center = ''
+          clearBook()
           book = name
           page = 'library'
           await refresh('已提交导入任务')
@@ -778,7 +829,7 @@ function jobsHtml(jobs) {
           await ask(action, { job: j.id, ...(action === 'resume' ? { confirm: true, renew } : {}) })
           await refresh('已' + label)
         }
-        if (action === 'resume' && !['index', 'import', 'outline'].includes(j.kind))
+        if (action === 'resume' && !['index', 'import', 'outline', 'lens'].includes(j.kind))
           return confirmBox(
             renew ? '重新生成' : '恢复任务',
             (renew ? '将丢弃当前章的失败生成缓存，保留已定稿章节。' : '') +
@@ -827,6 +878,7 @@ function watch(id, delay = 6000) {
     if (id !== rev) return
     let next = 6000
     try {
+      if (page === 'ops') return await space.tick()
       const snapshot = await studioUI.update(() => id === rev)
       if (!snapshot || id !== rev || document.hidden || dialog.open) return
       const jobs = snapshot.jobs
@@ -1023,6 +1075,8 @@ async function reader(r) {
       (c.chapter < max
         ? btn('下一章', () => reader({ ...c, chapter: c.chapter + 1 }), 'small', 'arrow')
         : '') +
+      btn('沉浸阅读', () => dialog.classList.toggle('immersive'), 'small', 'book') +
+      btn('收藏本章', () => space.annotate(c, 0), 'small', 'thread') +
       btn(
         '新增记忆',
         () => edit({ origin: c.origin, chapter: c.chapter, quote: r.quote || '' }),
@@ -1075,6 +1129,7 @@ async function reader(r) {
             (r.paragraph === p.pos || (r.quote && p.text.includes(r.quote)) ? 'found' : '') +
             '">' +
             mark(p.text, find) +
+            btn('批注', () => space.annotate(c, p.pos), 'bare small annotate') +
             '</p>',
         )
         .join('') +
@@ -1830,75 +1885,6 @@ async function writing() {
             ),
         ),
     )
-  )
-}
-async function models() {
-  const d = await ask('models'),
-    b = d.budget
-  const roles = { EXTRACT: '自动提取', PLAN: '剧情规划', WRITE: '正文续写', REVIEW: '逐章审稿' }
-  const probe = (role) => {
-    const model = input(role, app)
-    if (!model) throw Error('请先选择模型')
-    confirmBox('测试连接', '向 ' + model + ' 发送一次付费连接测试，不包含书稿。', async () => {
-      const result = await ask('probe', { role, model, confirm: true })
-      await refresh('连接正常 · ' + result.elapsed_ms + ' ms')
-    })
-  }
-  const save = async () => {
-    const routes = Object.fromEntries(Object.keys(roles).map((k) => [k, input(k, app)]))
-    routes.CANDIDATES = Array.from(document.querySelectorAll('input[name=writer]:checked'), (x) => x.value)
-    if (routes.CANDIDATES.length === 1 || routes.CANDIDATES.length > 5)
-      throw Error('试写请选择 2 至 5 个不同模型，或清空以停用')
-    await ask('configure', { routes })
-    await refresh('本书设置已保存')
-  }
-  return (
-    split(
-      hint('仅可选用允许的通道。密钥留在 DSH 或服务端。'),
-      chip('累计请求 ' + b.used + (b.limit === null ? '' : ' / ' + b.limit) + ' 次'),
-    ) +
-    grid(
-      Object.entries(roles)
-        .map(([key, label]) =>
-          box(
-            label,
-            stack(
-              select('模型通道', key, [['', '停用'], ...d.options[key]], d.selected[key]) +
-                wrap(
-                  btn('测试连接', () => probe(key), 'small'),
-                  '',
-                ),
-            ),
-            d.selected[key]
-              ? chip(
-                  d.server?.includes(d.selected[key])
-                    ? 'N100 直连'
-                    : d.bridge.includes(d.selected[key])
-                      ? d.online.includes(d.selected[key])
-                        ? 'DSH 在线'
-                        : '等待 DSH'
-                      : '服务端',
-                )
-              : '',
-          ),
-        )
-        .join(''),
-    ) +
-    box(
-      '盲测候选',
-      d.options.WRITE.map(
-        (m) =>
-          '<label class="check"><input type="checkbox" name="writer" value="' +
-          e(m) +
-          '" ' +
-          (d.selected.CANDIDATES.includes(m) ? 'checked' : '') +
-          '>' +
-          e(m) +
-          '</label>',
-      ).join('') || hint('尚未启用模型。'),
-      hint('选 2–5 个'),
-    ) +
-    wrap(btn('保存本书模型', save, 'primary', 'check') + hint('连接测试单独计费，保存设置不会调用模型。'))
   )
 }
 start().catch((error) => {

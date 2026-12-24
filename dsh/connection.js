@@ -207,7 +207,15 @@ export async function hostChat(llm, task, signal, effort) {
   if (cut < 1 || cut === task.model.length - 1 || !llm?.stream) throw Error('offline')
   const route = { provider: task.model.slice(0, cut), model: task.model.slice(cut + 1) }
   // Pass only the model service. The engine cannot fall back to a tool-using agent.
-  const adapter = effort ? { stream: (options) => llm.stream({ ...options, reasoningEffort: effort }) } : llm
+  const level = task.effort || effort
+  const adapter = {
+    stream: (options) =>
+      llm.stream({
+        ...options,
+        ...(level ? { reasoningEffort: level } : {}),
+        ...(task.temperature != null ? { temperature: task.temperature } : {}),
+      }),
+  }
   const engine = createEngine({
     ctx: { llm: adapter },
     config: { engine: { channels: { draft: route }, retries: 0 } },
@@ -217,7 +225,7 @@ export async function hostChat(llm, task, signal, effort) {
     prompt: task.prompt,
     signal,
     retries: 0,
-    maxTokens: Math.min(task.max_tokens, 20000),
+    maxTokens: Math.min(task.max_tokens, 512000),
     timeoutMs: 225000,
   })
   if (!r.ok) {
