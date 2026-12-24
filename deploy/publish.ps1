@@ -13,7 +13,7 @@ $name="forge-"+[guid]::NewGuid().ToString('N')+".tar"
 $archive=Join-Path ([IO.Path]::GetTempPath()) $name
 Push-Location "$PSScriptRoot/.."
 try {
-    $files=@('archive_pg.py','memory.py','vectors.py','bge.py','story.py','service.py',
+    $files=@('archive_pg.py','speed.py','textcore.py','native/textcore.rs','memory.py','vectors.py','bge.py','story.py','service.py',
         'model_router.py','jobs.py','manuscript.py','lore.py','writing.py','batch.py','continuity.py',
         'agent_rpc.py','atelier.py','hosted.py','reading.py','dsh/setup_profile.py','dsh/install.py','dsh/connection.js',
         'dsh/forge-memory.js','dsh/forge-routes.js','dsh/memory-panel.js','dsh/memory-panel.css','dsh/runner.mjs',

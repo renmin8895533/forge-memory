@@ -125,6 +125,8 @@ export function studio(ui) {
   }
   function metrics() {
     const { status: s, map: m, jobs, runs } = report
+    const perf = report.performance
+    const modes = { balanced: '均衡', fast: '高性能', eco: '节能' }
     const rows = jobs.filter(active)
     const ongoing = runs.find((r) => r.status === 'running')
     const lastIndex = jobs.find((j) => j.kind === 'index' && j.status === 'complete' && j.total > 0)
@@ -143,6 +145,16 @@ export function studio(ui) {
         hint((rows.length ? '后台运行中' : '当前无排队任务') + (elapsed ? '　上次索引历时 ' + elapsed : '')),
         hint(notice()),
       ) +
+      (perf
+        ? hint(
+            (modes[perf.mode] || '均衡') +
+              ' · BGE ' + (perf.model_loaded ? '已加载' : '待机') +
+              (perf.cached ? ' · 本书已缓存' : '') +
+              ' · 向量缓存 ' + (perf.cache_bytes / 1048576).toFixed(1) + ' / ' +
+              perf.capacity_mb + ' MiB · 命中 ' + perf.hits + ' 次 · 分词与文风 ' +
+              (perf.text_engine === 'rust' ? 'Rust' : 'Python'),
+          )
+        : '') +
       rows
         .map((j) => {
           const secs = (Date.parse(j.changed) - Date.parse(j.created)) / 1000
@@ -159,13 +171,36 @@ export function studio(ui) {
       '</div>'
     )
   }
+  function performanceSettings() {
+    const p = report.performance
+    const labels = { balanced: '均衡', eco: '节能', fast: '高性能' }
+    const idle = (sec) => (sec ? span(sec) + '后释放' : '常驻')
+    const choices = Object.entries(labels)
+    const details = choices.map(([key, title]) => {
+      const [mb, model, vectors] = p.presets[key]
+      const memory = mb ? '缓存上限 ' + mb + ' MiB，空闲' + idle(vectors) : '不缓存向量'
+      return row('<strong>' + e(title) + '</strong>' + hint(memory + ' · 模型' + idle(model)))
+    })
+    modal(
+      '服务器性能',
+      select('运行模式', 'perf', choices, p.mode) +
+        stack(details.join('')) +
+        note('设置对所有书生效，重启后保留。释放缓存不会删除索引，再次检索时按需加载。') +
+        btn('保存模式', async () => {
+          const mode = input('perf')
+          await ask('performance', { mode })
+          await refresh('已切换到' + labels[mode] + '模式')
+        }, 'primary'),
+    )
+  }
   function dashboard() {
     return box(
       '全书处理进度',
       '<div id="all-progress" aria-live="polite">' + metrics() + '</div>',
       wrap(
         jump('reading', '阅读大纲', 'bare small', 'scroll') +
-          jump('library', '管理任务', 'bare small', 'arrow'),
+          jump('library', '管理任务', 'bare small', 'arrow') +
+          (report.performance?.presets ? btn('性能设置', performanceSettings, 'bare small') : ''),
       ),
       'db',
     )
@@ -186,6 +221,7 @@ export function studio(ui) {
       if ($('#versions')) $('#versions').innerHTML = await versions()
       if (current()) toast('后台任务已更新')
     }
+    return value
   }
   function readAt(n, query = '') {
     at = Math.max(1, n)

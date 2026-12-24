@@ -8,6 +8,8 @@ from collections import Counter
 
 import psycopg
 
+import speed
+import textcore
 from manuscript import read_book, split_chapters
 from memory import tokens
 
@@ -34,6 +36,8 @@ def init(db):
       freq integer NOT NULL, PRIMARY KEY(term,para));
     CREATE INDEX IF NOT EXISTS fm_word_doc ON fm_word(para);
     CREATE INDEX IF NOT EXISTS fm_missing_vectors ON fm_para(chapter,id) WHERE embedding IS NULL;
+    CREATE TABLE IF NOT EXISTS fm_vector_epoch(
+      book text PRIMARY KEY, revision bigserial NOT NULL);
     CREATE TABLE IF NOT EXISTS fm_source(
       book text PRIMARY KEY, digest text NOT NULL, chapters integer NOT NULL,
       chars integer NOT NULL, created_at timestamptz NOT NULL DEFAULT now());
@@ -52,7 +56,8 @@ def init(db):
 
 def latest(db, book):
     return db.execute(
-        "SELECT coalesce(max(n),0) FROM fm_chapter WHERE book=%s AND NOT origin", (book,)
+        "SELECT coalesce(max(n),0) FROM fm_chapter WHERE book=%s AND NOT origin",
+        (book,),
     ).fetchone()[0]
 
 
@@ -61,7 +66,8 @@ def save(db, book, n, text, origin=False):
         raise ValueError("empty chapter or book")
     db.execute("SELECT pg_advisory_xact_lock(hashtext(%s))", (book,))
     old = db.execute(
-        "SELECT id,body FROM fm_chapter WHERE book=%s AND origin=%s AND n=%s", (book, origin, n)
+        "SELECT id,body FROM fm_chapter WHERE book=%s AND origin=%s AND n=%s",
+        (book, origin, n),
     ).fetchone()
     if old:
         if old[1] != text:
@@ -82,32 +88,50 @@ def save(db, book, n, text, origin=False):
             (book,),
         ).fetchall():
             db.execute(
-                "UPDATE fm_chapter SET compact_digest=%s WHERE id=%s", (fingerprint(old_body), old_id)
+                "UPDATE fm_chapter SET compact_digest=%s WHERE id=%s",
+                (fingerprint(old_body), old_id),
             )
         digest = fingerprint(text)
         if db.execute(
-            "SELECT 1 FROM fm_chapter WHERE book=%s AND NOT origin AND compact_digest=%s", (book, digest)
+            "SELECT 1 FROM fm_chapter WHERE book=%s AND NOT origin AND compact_digest=%s",
+            (book, digest),
         ).fetchone():
             raise ValueError("duplicate continuation")
     cid = db.execute(
         "INSERT INTO fm_chapter(book,origin,n,body,compact_digest) VALUES(%s,%s,%s,%s,%s) RETURNING id",
         (book, origin, n, text, digest),
     ).fetchone()[0]
-    counts = []
-    for line in text.splitlines():
-        for start in range(0, len(line), 480):
-            part = line[start : start + 480].strip()
-            if part:
-                terms = Counter(tokens(part))
-                pid = db.execute(
-                    "INSERT INTO fm_para(chapter,pos,body,size) VALUES(%s,%s,%s,%s) RETURNING id",
-                    (cid, len(counts) + 1, part, sum(terms.values())),
-                ).fetchone()[0]
-                counts.append((pid, terms))
-    with db.cursor().copy("COPY fm_word(term,para,freq) FROM STDIN") as copy:
-        for pid, terms in counts:
-            for word, freq in terms.items():
-                copy.write_row((word, pid, freq))
+    parts = [
+        part
+        for line in text.splitlines()
+        for start in range(0, len(line), 480)
+        if (part := line[start : start + 480].strip())
+    ]
+    for offset in range(0, len(parts), 512):
+        chunk = parts[offset : offset + 512]
+        native = textcore.index(chunk)
+        if native is None:
+            counts = [Counter(tokens(part)) for part in chunk]
+            sizes = [sum(terms.values()) for terms in counts]
+        else:
+            sizes = [size for size, _ in native]
+        inserted = db.execute(
+            """INSERT INTO fm_para(chapter,pos,body,size)
+               SELECT %s, ord + %s, body, size
+               FROM unnest(%s::text[],%s::integer[]) WITH ORDINALITY AS t(body,size,ord)
+               ORDER BY ord RETURNING pos,id""",
+            (cid, offset, chunk, sizes),
+        ).fetchall()
+        with db.cursor().copy("COPY fm_word(term,para,freq) FROM STDIN") as copy:
+            for pos, pid in inserted:
+                idx = pos - offset - 1
+                if native is not None:
+                    words = native[idx][1]
+                    if words:
+                        copy.write(words.replace(b"\t#\t", b"\t%d\t" % pid))
+                else:
+                    for word, freq in counts[idx].items():
+                        copy.write_row((word, pid, freq))
     return cid
 
 
@@ -116,9 +140,9 @@ def ingest(db, book, text):
     digest = hashlib.sha256("".join(chapters).encode()).hexdigest()
     db.execute("SELECT pg_advisory_xact_lock(hashtext(%s))", (book,))
     source = db.execute("SELECT digest,chapters FROM fm_source WHERE book=%s", (book,)).fetchone()
-    existing = db.execute("SELECT count(*) FROM fm_chapter WHERE book=%s AND origin", (book,)).fetchone()[
-        0
-    ]
+    existing = db.execute(
+        "SELECT count(*) FROM fm_chapter WHERE book=%s AND origin", (book,)
+    ).fetchone()[0]
     if source and source != (digest, len(chapters)) or existing and existing != len(chapters):
         raise ValueError("原著已存在且版本不同，请改用新的书名")
     if not existing and latest(db, book):
@@ -134,9 +158,9 @@ def ingest(db, book, text):
 
 def encode(texts):
     if os.getenv("BGE_DIR"):
-        from bge import encode as local
+        from bge import encode_array
 
-        return [json.dumps(v) for v in local(texts)]
+        return speed.pack(encode_array(texts))
     from vectors import embed
 
     return embed(texts)
@@ -161,10 +185,21 @@ def sync(db, book, progress=None, *, continuation=None):
             if progress:
                 progress(done)
             vec = encode([x[1] for x in batch])
-            for (pid, _), v in zip(batch, vec, strict=True):
-                done += db.execute(
-                    "UPDATE fm_para SET embedding=%s::vector WHERE id=%s AND embedding IS NULL", (v, pid)
-                ).rowcount
+            speed.bind(db, vec[0])
+            with db.cursor() as cur:
+                cur.executemany(
+                    "UPDATE fm_para SET embedding=%s::vector WHERE id=%s AND embedding IS NULL",
+                    [(v, pid) for (pid, _), v in zip(batch, vec, strict=True)],
+                )
+                changed = cur.rowcount
+            if changed:
+                # Publish the generation in the same commit as its vectors.
+                db.execute(
+                    """INSERT INTO fm_vector_epoch(book) VALUES(%s)
+                    ON CONFLICT(book) DO UPDATE SET revision=excluded.revision""",
+                    (book,),
+                )
+                done += changed
             db.commit()
 
 
@@ -208,7 +243,9 @@ def chapter(db, book, origin, n):
     ).fetchone()
     if not row:
         raise LookupError("章节不存在")
-    paras = db.execute("SELECT pos,body FROM fm_para WHERE chapter=%s ORDER BY pos", (row[0],)).fetchall()
+    paras = db.execute(
+        "SELECT pos,body FROM fm_para WHERE chapter=%s ORDER BY pos", (row[0],)
+    ).fetchall()
     changes = [
         dict(revision=v, op=op, created=ts.isoformat())
         for v, op, ts in db.execute(
@@ -229,7 +266,17 @@ def chapter(db, book, origin, n):
 
 
 def recall(
-    db, book, query, limit=6, hybrid=True, *, origin=None, start=1, end=None, warnings=None, trace=None
+    db,
+    book,
+    query,
+    limit=6,
+    hybrid=True,
+    *,
+    origin=None,
+    start=1,
+    end=None,
+    warnings=None,
+    trace=None,
 ):
     if not query.strip() or not 1 <= limit <= 20:
         raise ValueError("invalid query")
@@ -244,7 +291,7 @@ def recall(
       WITH corpus AS MATERIALIZED (
         SELECT p.id,p.size FROM fm_para p JOIN fm_chapter c ON c.id=p.chapter
         WHERE book=%s AND origin=coalesce(%s::boolean,origin) AND n BETWEEN %s AND %s
-      ), stats AS (SELECT count(*) AS total,greatest(avg(size),1) AS av FROM corpus),
+      ), stats AS MATERIALIZED (SELECT count(*) AS total,greatest(avg(size),1) AS av FROM corpus),
       matches AS (SELECT id,size,freq,count(*) OVER (PARTITION BY term) AS df
         FROM corpus JOIN fm_word ON para=id WHERE term=ANY(%s))
       SELECT id FROM matches CROSS JOIN stats GROUP BY id
@@ -268,12 +315,7 @@ def recall(
         try:
             vec = encode([query])[0]
             with db.transaction():
-                semantic = db.execute(
-                    """SELECT p.id FROM fm_para p JOIN fm_chapter c ON c.id=p.chapter
-                  WHERE c.book=%s AND origin=coalesce(%s::boolean,origin) AND n BETWEEN %s AND %s
-                  AND p.embedding IS NOT NULL ORDER BY p.embedding <=> %s::vector,p.id LIMIT 60""",
-                    (*scope, vec),
-                ).fetchall()
+                semantic = speed.semantic(db, scope, vec)
             if not semantic and warnings is not None:
                 warnings.append("此范围暂无可用向量，使用关键词检索")
         except Exception:
@@ -298,12 +340,21 @@ def recall(
         trace["bm25"] = [chapters[pid] for (pid,) in lexical]
         trace["vector"] = [chapters[pid] for (pid,) in semantic]
     result = []
-    for pid, _ in scores.most_common(limit):
-        origin, n, pos, body = db.execute(
-            """SELECT origin,n,pos,p.body FROM fm_para p
-          JOIN fm_chapter c ON c.id=p.chapter WHERE p.id=%s AND book=%s""",
-            (pid, book),
-        ).fetchone()
+    top = scores.most_common(limit)
+    details = (
+        {
+            row[0]: row[1:]
+            for row in db.execute(
+                """SELECT p.id,origin,n,pos,p.body FROM fm_para p
+           JOIN fm_chapter c ON c.id=p.chapter WHERE p.id=ANY(%s::bigint[]) AND book=%s""",
+                ([pid for pid, _ in top], book),
+            )
+        }
+        if top
+        else {}
+    )
+    for pid, _ in top:
+        origin, n, pos, body = details[pid]
         result.append(
             dict(
                 origin=origin,

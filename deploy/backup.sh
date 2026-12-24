@@ -10,7 +10,7 @@ docker exec forge-memory-db-1 pg_dump -U forge -Fc forge >"$dir/archive.dump"
 docker exec -i forge-memory-db-1 pg_restore --list <"$dir/archive.dump" >"$dir/contents.list"
 grep -q 'TABLE DATA public fm_chapter ' "$dir/contents.list"
 set -- .env compose.yaml deploy .dockerignore ./*.py
-for file in model.env panel.env panel dsh skills; do
+for file in model.env panel.env panel dsh skills native; do
   if [ -e "$file" ]; then set -- "$@" "$file"; fi
 done
 tar -czf "$dir/service.tgz" "$@"

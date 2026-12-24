@@ -9,6 +9,7 @@ from psycopg.types.json import Jsonb
 import hosted
 import model_router as models
 import reading
+import textcore
 
 MODES = {"rewrite": "重写", "voice": "仿写", "polish": "润色", "plan": "续作细纲"}
 PHASES = ("draft", "review", "revision")
@@ -118,6 +119,9 @@ def overlap(text, reference, width=16):
     a, b = compact(text), compact(reference)
     if min(len(a), len(b)) < width:
         return dict(percent=0, fragments=[])
+    accelerated = textcore.overlap(a, b, width)
+    if accelerated is not None:
+        return accelerated
     grams = {b[i : i + width] for i in range(len(b) - width + 1)}
     spans = []
     for i in range(len(a) - width + 1):

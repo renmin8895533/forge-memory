@@ -149,9 +149,11 @@ def execute(db, job, book, kind, params, progress):
 def report(db, book):
     from jobs import list_jobs
     from reading import summary
+    from speed import info
 
     return dict(
         status=pg.status(db, book),
+        performance=info(book),
         map=summary(db, book),
         jobs=list_jobs(db, book),
         runs=batch.rows(db, book)[:8],

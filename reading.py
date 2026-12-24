@@ -7,6 +7,7 @@ from collections import Counter
 from psycopg.types.json import Jsonb
 
 import manuscript
+import textcore
 
 VERSION = 1
 TURN = re.compile(
@@ -89,6 +90,9 @@ def anchors(text, limit=7):
 
 
 def cadence(texts):
+    accelerated = textcore.style(texts)
+    if accelerated is not None:
+        return accelerated
     sentences = [s for t in texts for s in SPLIT.findall(t) if s.strip(" “”。")]
     clean = [re.sub(r"\s", "", s) for s in sentences]
     short = sum(len(s) <= 12 for s in clean)
@@ -156,7 +160,9 @@ def extract(rows):
         choices = range(max(cuts[-1] + 1, mid - drift), min(k - size + i, mid + drift) + 1)
 
         def boundary(j, mid=mid, drift=drift):
-            return scores[j] + 0.09 * bool(TURN.match(texts[j])) - 0.09 * abs(j - mid) / max(drift, 1)
+            return (
+                scores[j] + 0.09 * bool(TURN.match(texts[j])) - 0.09 * abs(j - mid) / max(drift, 1)
+            )
 
         cuts.append(max(choices, key=boundary))
     cuts.append(k)
@@ -187,7 +193,12 @@ def extract(rows):
         _, idx, s = max(options, default=(0, start, texts[start]))
         seen.add(s)
         beats.append(
-            dict(start=usable[start][0], end=usable[end - 1][0], pos=usable[idx][0], quote=s[:150])
+            dict(
+                start=usable[start][0],
+                end=usable[end - 1][0],
+                pos=usable[idx][0],
+                quote=s[:150],
+            )
         )
     return dict(beats=beats, anchors=motifs, counts=counts, dense=dense)
 
@@ -213,11 +224,15 @@ def run(db, book, progress):
         title, front = heading(n, first, many)
         with db.cursor(binary=True) as cur:
             rows = cur.execute(
-                """SELECT pos,body,embedding::real[] FROM fm_para
+                """SELECT pos,body,vector_send(embedding) FROM fm_para
                                 WHERE chapter=%s ORDER BY pos""",
                 (cid,),
             ).fetchall()
-        data = extract(rows)
+        from speed import unpack
+
+        data = extract(
+            [(pos, body, unpack(raw) if raw is not None else None) for pos, body, raw in rows]
+        )
         db.execute(
             """INSERT INTO fm_outline(chapter,version,title,preface,data)
         VALUES(%s,%s,%s,%s,%s) ON CONFLICT(chapter) DO UPDATE SET version=excluded.version,

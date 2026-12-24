@@ -1,8 +1,12 @@
-# Forge Memory · 长篇小说记忆库 v0.7.0
+# Forge Memory · 长篇小说记忆库 v0.8.0
 
 为长篇原著提供记忆、查证、改写和连续写作。N100 独立运行 PostgreSQL、pgvector、BGE-M3 INT8、模型路由和 [DSH 小说锻炉](https://github.com/huangziyuan-general/dsh-novel-forge) 原生工具。手机或浏览器通过 HTTPS 控制，Windows DSH 和 Codex 可以继续调用同一个书库。
 
 [工作台与代理](WORKBENCH.md) · [部署与回滚](N100.md) · [验收与复现](ACCEPTANCE.md) · [续写前查证](skills/forge-continuity/SKILL.md) · [定稿审读](skills/forge-review/SKILL.md)
+
+## 性能与资源
+
+全书进度卡片提供「性能设置」。支持在服务器上切换节能、均衡、高性能三档，查看模型驻留和向量缓存占用。默认均衡模式按需加载，空闲时自动释放。数据库保留完整原文、词频和向量，旧书升级不需要重建索引。Rust 负责批量分词、句式统计和连续片段查重，未安装原生模块的环境可继续用 Python。
 
 ## 从导入到定稿
 

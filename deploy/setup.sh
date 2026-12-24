@@ -33,7 +33,8 @@ compose config --quiet
 if [ -n "${FORGE_BASE:-}" ]; then
   docker image inspect "$FORGE_BASE" >/dev/null
   if docker image inspect forge-node:22-local >/dev/null 2>&1; then NODE_BASE=forge-node:22-local; fi
-  docker build --pull=false --network none --build-arg "NODE_BASE=${NODE_BASE:-node:22-bookworm-slim}" --build-arg "FORGE_BASE=$FORGE_BASE" -f deploy/Dockerfile -t forge-memory-api:latest .
+  if docker image inspect forge-rust:1.100.1-local >/dev/null 2>&1; then RUST_BASE=forge-rust:1.100.1-local; fi
+  docker build --pull=false --network none --build-arg "RUST_BASE=${RUST_BASE:-rust:1-bookworm}" --build-arg "NODE_BASE=${NODE_BASE:-node:22-bookworm-slim}" --build-arg "FORGE_BASE=$FORGE_BASE" -f deploy/Dockerfile -t forge-memory-api:latest .
 else
   compose build api
 fi

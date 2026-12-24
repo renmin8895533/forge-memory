@@ -30,6 +30,11 @@ services:
       FORGE_TOKEN: ${FORGE_TOKEN:?run deploy/setup.sh}
       BGE_DIR: /models
       BGE_THREADS: "2"
+      FORGE_TEXT_ENGINE: ${FORGE_TEXT_ENGINE:-auto}
+      FORGE_PERF_MODE: ${FORGE_PERF_MODE:-balanced}
+      FORGE_CACHE_MB: ${FORGE_CACHE_MB:-}
+      FORGE_MODEL_IDLE_SECONDS: ${FORGE_MODEL_IDLE_SECONDS:-}
+      FORGE_CACHE_IDLE_SECONDS: ${FORGE_CACHE_IDLE_SECONDS:-}
       RAYON_NUM_THREADS: "2"
       OPENBLAS_NUM_THREADS: "1"
       FORGE_NATIVE_ROUTES: /run/forge/models.json

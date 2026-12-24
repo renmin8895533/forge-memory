@@ -1,5 +1,10 @@
 *
 !archive_pg.py
+!speed.py
+!textcore.py
+!native
+native/*
+!native/textcore.rs
 !memory.py
 !vectors.py
 !bge.py

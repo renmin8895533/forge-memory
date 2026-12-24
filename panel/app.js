@@ -822,31 +822,27 @@ function jobsHtml(jobs) {
       .join('') || hint('暂无后台任务')
   )
 }
-function watch(id) {
+function watch(id, delay = 6000) {
   setTimeout(async () => {
     if (id !== rev) return
+    let next = 6000
     try {
-      await studioUI.update(() => id === rev)
-      if (id !== rev || document.hidden || dialog.open) return
+      const snapshot = await studioUI.update(() => id === rev)
+      if (!snapshot || id !== rev || document.hidden || dialog.open) return
+      const jobs = snapshot.jobs
+      if (!jobs.some((j) => ['queued', 'running', 'pausing'].includes(j.status))) next = 20000
       if (page === 'library') {
-        const latest = await ask('status')
-        if (id !== rev) return
-        const changed = JSON.stringify(latest.jobs) !== JSON.stringify(status.jobs.slice(0, 5))
-        status = { ...latest, jobs: status.jobs }
+        const changed = JSON.stringify(jobs) !== JSON.stringify(status.jobs)
+        status = { ...status, ...snapshot.status, jobs }
         $('#progress').innerHTML = progress()
-        if (changed) {
-          const updated = await ask('jobs')
-          if (id !== rev) return
-          status.jobs = updated.jobs
-          $('#jobs').innerHTML = jobsHtml(status.jobs)
-        }
+        if (changed) $('#jobs').innerHTML = jobsHtml(jobs)
       }
     } catch (error) {
       if (id === rev) toast(error.message, true)
     } finally {
-      if (id === rev) watch(id)
+      if (id === rev) watch(id, next)
     }
-  }, 6000)
+  }, delay)
 }
 function extract() {
   modal(

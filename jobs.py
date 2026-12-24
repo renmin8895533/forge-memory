@@ -28,6 +28,8 @@ def init(db):
       status text NOT NULL DEFAULT 'queued',done int NOT NULL DEFAULT 0,total int NOT NULL,
       error text NOT NULL DEFAULT '',created timestamptz NOT NULL DEFAULT now(),
       changed timestamptz NOT NULL DEFAULT now());
+    CREATE INDEX IF NOT EXISTS fm_job_ready ON fm_job(created,id) WHERE status='queued';
+    CREATE INDEX IF NOT EXISTS fm_job_history ON fm_job(book,changed DESC,created DESC);
     CREATE UNIQUE INDEX IF NOT EXISTS fm_job_book ON fm_job(book)
         WHERE status IN ('queued','running','pausing');
     """)
@@ -144,6 +146,8 @@ def enqueue(db, book, kind, params):
         "INSERT INTO fm_job(id,book,kind,params,total,status) VALUES(%s,%s,%s,%s,%s,%s)",
         (id, book, kind, Jsonb(params), total, "queued" if total else "complete"),
     )
+    if total:
+        db.execute("NOTIFY forge_queue")
     return dict(job=id, total=total)
 
 
@@ -186,6 +190,8 @@ def control(db, book, id, action, renew=False):
         if linked and linked[0]:
             batch.checkpoint(db, book, linked[0], "halt", 1)
     db.execute("UPDATE fm_job SET status=%s,error='',changed=now() WHERE id=%s", (new, id))
+    if new == "queued":
+        db.execute("NOTIFY forge_queue")
     return dict(job=id, status=new)
 
 
@@ -268,7 +274,7 @@ def claim(db, extract=False):
     row = db.execute(
         """UPDATE fm_job SET status='running',changed=now() WHERE id=(
         SELECT id FROM fm_job WHERE status='queued' AND (kind IN ('extract','refine','workshop','serial','audition','reconcile'))=%s
-        ORDER BY created LIMIT 1 FOR UPDATE SKIP LOCKED)
+        ORDER BY created,id LIMIT 1 FOR UPDATE SKIP LOCKED)
         RETURNING id,book,kind,params,done,total""",
         (extract,),
     ).fetchone()
@@ -293,6 +299,9 @@ class Worker:
                     ).fetchone()[0]:
                         self.stop.wait(2)
                         continue
+                    # PostgreSQL delivers NOTIFY only after the enqueuing
+                    # transaction commits. Listen before the first queue check.
+                    db.execute("LISTEN forge_queue")
                     # A crashed worker left its last transaction rolled back. Never
                     # reissue a paid request without an explicit resume.
                     db.execute(
@@ -307,7 +316,8 @@ class Worker:
                         if job:
                             execute(db, job, self.stop)
                         else:
-                            self.stop.wait(1)
+                            for _ in db.notifies(timeout=20, stop_after=1):
+                                break
             except Exception as exc:
                 print("Forge worker reconnect:", type(exc).__name__, flush=True)
                 self.stop.wait(3)
@@ -318,5 +328,10 @@ class Worker:
 
     def close(self):
         self.stop.set()
+        try:
+            with pg.connect() as db:
+                db.execute("NOTIFY forge_queue")
+        except Exception:
+            pass
         for thread in self.threads:
             thread.join(timeout=3)

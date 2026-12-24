@@ -4,6 +4,7 @@ import os
 import secrets
 import time
 from contextlib import asynccontextmanager
+from threading import Event, Thread
 from typing import Literal
 
 from fastapi import FastAPI, HTTPException
@@ -22,10 +23,11 @@ import lore
 import manuscript
 import model_router as models
 import reading
+import speed
 import story
 import writing
 
-VERSION = "0.7.0"
+VERSION = "0.8.0"
 
 
 @asynccontextmanager
@@ -34,12 +36,18 @@ async def lifespan(app):
         raise RuntimeError("FORGE_TOKEN requires at least 32 characters")
     with pg.connect() as db:
         pg.init(db)
+        speed.init(db)
     worker = jobs.Worker() if os.getenv("FORGE_WORKER", "1") == "1" else None
+    stop = Event()
+    reaper = Thread(target=speed.maintain, args=(stop,), daemon=True, name="forge-idle")
+    reaper.start()
     if worker:
         worker.start()
     try:
         yield
     finally:
+        stop.set()
+        reaper.join(timeout=2)
         if worker:
             worker.close()
 
@@ -109,6 +117,7 @@ class Request(BaseModel):
         "index",
         "outline",
         "library",
+        "performance",
         "desk",
         "project",
         "refine",
@@ -232,6 +241,9 @@ def handle(req: Request):
     with pg.connect() as db:
         if a == "books":
             return {"books": pg.catalogue(db)}
+        if a == "performance":
+            speed.configure(db, req.mode)
+            return speed.info(book)
         if a == "library":
             return hosted.report(db, book)
         if a == "desk":
@@ -298,6 +310,7 @@ def handle(req: Request):
         if a == "status":
             return dict(
                 **pg.status(db, book),
+                performance=speed.info(book),
                 version=VERSION,
                 outline=reading.tally(db, book),
                 jobs=jobs.list_jobs(db, book)[:5],

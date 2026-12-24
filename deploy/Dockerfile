@@ -1,5 +1,10 @@
 ARG FORGE_BASE=python:3.12-slim
 ARG NODE_BASE=node:22-bookworm-slim
+ARG RUST_BASE=rust:1-bookworm
+FROM ${RUST_BASE} AS textbuilder
+WORKDIR /src
+COPY native/textcore.rs .
+RUN rustc --edition=2021 -O -C strip=symbols -o /forge-text textcore.rs
 FROM ${NODE_BASE} AS runtime
 FROM ${FORGE_BASE}
 USER root
@@ -11,7 +16,8 @@ COPY .forge-build/forge.tgz /tmp/forge.tgz
 COPY skills/ ./skills/
 COPY dsh/ ./dsh/
 RUN PYTHONPATH=dsh python -c "from pathlib import Path; from setup_profile import fetch; fetch(Path('forge-plugin'), '/tmp/forge.tgz'); Path('/tmp/forge.tgz').unlink()" && node --check dsh/runner.mjs
-COPY agent_rpc.py reading.py atelier.py hosted.py archive_pg.py memory.py vectors.py bge.py service.py story.py model_router.py jobs.py manuscript.py lore.py writing.py batch.py continuity.py deploy/verify.py ./
+COPY --from=textbuilder /forge-text /app/forge-text
+COPY speed.py textcore.py agent_rpc.py reading.py atelier.py hosted.py archive_pg.py memory.py vectors.py bge.py service.py story.py model_router.py jobs.py manuscript.py lore.py writing.py batch.py continuity.py deploy/verify.py ./
 COPY panel/ ./panel/
 USER 10001
 CMD ["python","-m","uvicorn","service:app","--host","0.0.0.0","--port","8765","--no-access-log","--no-proxy-headers"]
