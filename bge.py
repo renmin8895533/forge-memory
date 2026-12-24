@@ -47,6 +47,17 @@ def release_if_idle(seconds):
         return True
 
 
+def bucket(rows):
+    """Keep paragraph ids paired with text. Use unpadded, truncated token lengths."""
+    global _last_used
+    with lock:
+        tok, _ = model()
+        try:
+            return sorted(rows, key=lambda row: len(tok.encode(row[1]).ids))
+        finally:
+            _last_used = time.monotonic()
+
+
 def encode(texts):
     return encode_array(texts).tolist()
 

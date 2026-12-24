@@ -29,7 +29,8 @@ services:
       PG_DSN: postgresql://forge:${DB_PASSWORD}@db:5432/forge
       FORGE_TOKEN: ${FORGE_TOKEN:?run deploy/setup.sh}
       BGE_DIR: /models
-      BGE_THREADS: "2"
+      BGE_THREADS: "${BGE_THREADS:-3}"
+      BGE_BUCKET: "${BGE_BUCKET:-1}"
       FORGE_TEXT_ENGINE: ${FORGE_TEXT_ENGINE:-auto}
       FORGE_PERF_MODE: ${FORGE_PERF_MODE:-balanced}
       FORGE_CACHE_MB: ${FORGE_CACHE_MB:-}
@@ -45,7 +46,7 @@ services:
       - ./books:/books:ro
       - ../forge-state/projects:/work
       - ../forge-state/secrets:/run/forge:ro
-    cpus: 2
+    cpus: ${FORGE_CPUS:-3}
     stop_grace_period: 30s
     cap_drop: [ALL]
     read_only: true

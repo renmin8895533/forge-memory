@@ -18,7 +18,7 @@ try {
         'agent_rpc.py','atelier.py','hosted.py','reading.py','dsh/setup_profile.py','dsh/install.py','dsh/connection.js',
         'dsh/forge-memory.js','dsh/forge-routes.js','dsh/memory-panel.js','dsh/memory-panel.css','dsh/runner.mjs',
         'skills/forge-continuity/SKILL.md','skills/forge-review/SKILL.md',
-        'compose.yaml','.dockerignore','deploy/Dockerfile','deploy/setup.sh','deploy/backup.sh',
+        'compose.yaml','.dockerignore','deploy/Dockerfile','deploy/setup.sh','deploy/backup.sh','deploy/halfvec.sql',
         'deploy/verify.py','deploy/panel.yaml','deploy/nginx.conf','panel/server.py','panel/index.html',
         'panel/app.js','panel/studio.js','panel/studio.css','panel/style.css','panel/river.svg','panel/mark.svg')
     tar.exe -cf $archive @files

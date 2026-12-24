@@ -224,7 +224,7 @@ def run(db, book, progress):
         title, front = heading(n, first, many)
         with db.cursor(binary=True) as cur:
             rows = cur.execute(
-                """SELECT pos,body,vector_send(embedding) FROM fm_para
+                """SELECT pos,body,vector_send(embedding::vector) FROM fm_para
                                 WHERE chapter=%s ORDER BY pos""",
                 (cid,),
             ).fetchall()

@@ -30,7 +30,7 @@ def init(db):
     CREATE TABLE IF NOT EXISTS fm_para(
       id bigserial PRIMARY KEY, chapter bigint REFERENCES fm_chapter ON DELETE CASCADE,
       pos integer NOT NULL, body text NOT NULL, size integer NOT NULL,
-      embedding vector(1024), UNIQUE(chapter,pos));
+      embedding halfvec(1024), UNIQUE(chapter,pos));
     CREATE TABLE IF NOT EXISTS fm_word(
       term text, para bigint REFERENCES fm_para ON DELETE CASCADE,
       freq integer NOT NULL, PRIMARY KEY(term,para));
@@ -180,6 +180,10 @@ def sync(db, book, progress=None, *, continuation=None):
         db.commit()
         if not rows:
             return done
+        if os.getenv("BGE_DIR") and os.getenv("BGE_BUCKET", "1") == "1" and len(rows) > 8:
+            from bge import bucket
+
+            rows = bucket(rows)
         for start in range(0, len(rows), 8):
             batch = rows[start : start + 8]
             if progress:

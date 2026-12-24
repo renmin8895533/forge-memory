@@ -200,7 +200,7 @@ def _entry(db, book):
         i = 0
         with db.cursor(name="forge_load", binary=True) as cur:
             cur.execute(
-                """SELECT p.id,c.origin,c.n,vector_send(p.embedding)
+                """SELECT p.id,c.origin,c.n,vector_send(p.embedding::vector)
                 FROM fm_para p JOIN fm_chapter c ON c.id=p.chapter
                 WHERE c.book=%s AND p.embedding IS NOT NULL""",
                 (book,),
@@ -257,7 +257,7 @@ def semantic(db, scope, vec):
     select = """SELECT p.id FROM fm_para p JOIN fm_chapter c ON c.id=p.chapter
         WHERE c.book=%s AND origin=coalesce(%s::boolean,origin) AND n BETWEEN %s AND %s
         AND p.embedding IS NOT NULL """
-    order = " ORDER BY p.embedding <=> %s::vector,p.id LIMIT 60"
+    order = " ORDER BY p.embedding::vector <=> %s::vector,p.id LIMIT 60"
     if LIMIT:
         try:
             with db.transaction():

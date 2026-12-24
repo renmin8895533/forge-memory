@@ -66,7 +66,7 @@ def fetch(dest, package=None):
         "forge-connection.js",
     ):
         subprocess.run(["node", "--check", str(dest / "lib" / target)], check=True)
-    (dest / MARK).write_text("0.8.0\n", encoding="utf-8")
+    (dest / MARK).write_text("0.9.0\n", encoding="utf-8")
 
 
 def atomic(path, raw):
