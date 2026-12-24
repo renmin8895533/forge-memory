@@ -1,3 +1,4 @@
+import { studio } from './studio.js'
 const $ = (q, root = document) => root.querySelector(q)
 const app = $('#app'),
   dialog = $('#modal'),
@@ -51,12 +52,15 @@ const brand =
 const pages = {
   overview: ['作品总览', 'grid'],
   library: ['原著与索引', 'book'],
+  reading: ['大纲与精读', 'scroll'],
   search: ['原文检索', 'search'],
   graph: ['人物关系', 'nodes'],
   timeline: ['剧情时间线', 'time'],
   threads: ['伏笔追踪', 'thread'],
   review: ['记忆校订', 'review'],
   card: ['续写状态卡', 'card'],
+  desk: ['N100 创作台', 'pen'],
+  workshop: ['改写工坊', 'review'],
   writing: ['续写与盲测', 'pen'],
   models: ['模型设置', 'settings'],
 }
@@ -164,7 +168,7 @@ const area = (label, name, value = '', len = 2000) =>
 const input = (name, root = dialog) => $('[name="' + name + '"]', root)?.value.trim() || ''
 const num = (name, root = dialog) => Number(input(name, root))
 const numberAttrs = 'type="number" min="1" max="1000000"'
-const loc = (r) => (r.origin ? '原著' : '续作') + '第 ' + r.chapter + ' 章'
+const loc = (r) => (r.origin ? '原著' + studioUI.label(r.chapter) : '续作第 ' + r.chapter + ' 章')
 const ref = (r) => btn(loc(r), () => reader(r), 'bare small', 'book')
 const row = (body) => '<div class="entry">' + body + '</div>'
 const split = (a, b = '') => '<div class="flex split">' + a + b + '</div>'
@@ -260,7 +264,56 @@ async function rpc(path, data) {
   return reply
 }
 const ask = (action, args = {}) => rpc('request', { ...args, action, book: book || '书库' })
+const jobNames = {
+  import: '导入原著',
+  index: '原文向量化',
+  outline: '本地大纲提炼',
+  extract: '提取记忆',
+  refine: '模型精读',
+  workshop: '写作与修订',
+  serial: '批量续写',
+  audition: '匿名试写',
+  reconcile: '同步定稿',
+}
+const studioUI = studio({
+  $,
+  app,
+  dialog,
+  e,
+  fmt,
+  btn,
+  ask,
+  chip,
+  jump,
+  split,
+  wrap,
+  box,
+  field,
+  area,
+  grid,
+  select,
+  hint,
+  note,
+  err,
+  stack,
+  row,
+  modal,
+  input,
+  num,
+  reader,
+  confirmBox,
+  navigate,
+  refresh,
+  toast,
+  states,
+  jobsHtml,
+  book: () => book,
+  status: () => status,
+  trial,
+  jobs: jobNames,
+})
 function login() {
+  studioUI.reset()
   ++rev
   csrf = ''
   book = ''
@@ -303,6 +356,7 @@ async function start() {
   await navigate(book ? 'overview' : 'library')
 }
 async function changeBook(next) {
+  studioUI.reset()
   book = next
   cutoff = null
   groupOffset = 0
@@ -387,16 +441,20 @@ async function navigate(next, preserve = false) {
     )
     return
   }
-  const [s, g] = await Promise.all([
-    ask('status'),
+  const [data, g] = await Promise.all([
+    ask('library'),
     next === 'overview' || next === 'graph' || next === 'threads' || next === 'review' ? ask('graph') : null,
   ])
   if (id !== rev) return
-  status = s
+  studioUI.load(data)
+  status = { ...data.status, jobs: data.jobs, budget: data.budget, bridge: data.bridge }
   graph = g
   const render = {
     overview,
     library,
+    reading: studioUI.reading,
+    workshop: studioUI.workshop,
+    desk: studioUI.desk,
     search,
     graph: characters,
     timeline,
@@ -417,8 +475,7 @@ async function navigate(next, preserve = false) {
     }
   }
   if (page === 'graph' && $('#person')) $('#person').onchange = (ev) => use(() => choose(ev.target.value))
-  if (page === 'library' && status.jobs.some((j) => ['running', 'queued', 'pausing'].includes(j.status)))
-    watch(id)
+  if (['overview', 'library', 'desk', 'workshop', 'reading'].includes(page)) watch(id)
 }
 async function refresh(msg) {
   dialog.close()
@@ -565,13 +622,13 @@ async function overview() {
     '<section class="hero"><div class="copy"><div class="eyebrow">当前作品</div><h1>' +
     e(book) +
     '</h1><p>原著 ' +
-    fmt(s.source) +
+    fmt(s.source - studioUI.offset()) +
     ' 章　·　续作 ' +
     fmt(s.latest) +
     ' 章　·　' +
     fmt(s.characters) +
     ' 字符</p>' +
-    wrap(jump('writing', '继续创作', 'primary', 'pen') + jump('card', '续写状态卡', '', 'card')) +
+    wrap(jump('desk', '继续创作', 'primary', 'pen') + jump('card', '续写状态卡', '', 'card')) +
     '</div></section>'
   const tiles = [
     ['已提取记忆', s.extracted, '章', 'scroll', 'timeline'],
@@ -581,6 +638,7 @@ async function overview() {
   ]
   return (
     hero +
+    studioUI.dashboard() +
     '<div class="stats">' +
     tiles
       .map(
@@ -687,11 +745,17 @@ async function preview() {
         .map((h) => row(split('<b>' + h.chapter + '　' + e(h.title) + '</b>', hint(fmt(h.chars) + ' 字符'))))
         .join('') +
       '</details>' +
-      '<label class="check"><input type="checkbox" id="auto-index" checked>入库后用 N100 自动建立向量索引</label>' +
+      '<label class="check"><input type="checkbox" id="auto-index" checked>入库后用 N100 自动建立向量索引</label><label class="check"><input type="checkbox" id="auto-outline" checked>本地提炼章节大纲，无模型费用</label>' +
       btn(
         '确认导入',
         async () => {
-          await ask('import', { book: name, upload, digest: d.digest, auto_index: $('#auto-index').checked })
+          await ask('import', {
+            book: name,
+            upload,
+            digest: d.digest,
+            auto_index: $('#auto-index').checked,
+            auto_outline: $('#auto-outline').checked,
+          })
           cutoff = null
           groupOffset = 0
           center = ''
@@ -705,17 +769,22 @@ async function preview() {
   )
 }
 function jobsHtml(jobs) {
-  const labels = { import: '导入原著', index: '原文向量化', extract: '提取记忆' }
-  const control = (j, action, label) =>
+  const labels = jobNames
+  const control = (j, action, label, renew = false) =>
     btn(
       label,
       async () => {
         const send = async () => {
-          await ask(action, { job: j.id, ...(action === 'resume' ? { confirm: true } : {}) })
+          await ask(action, { job: j.id, ...(action === 'resume' ? { confirm: true, renew } : {}) })
           await refresh('已' + label)
         }
-        if (action === 'resume' && j.kind === 'extract')
-          return confirmBox('恢复提取', '继续发送未完成章节给提取模型，会产生费用。', send)
+        if (action === 'resume' && !['index', 'import', 'outline'].includes(j.kind))
+          return confirmBox(
+            renew ? '重新生成' : '恢复任务',
+            (renew ? '将丢弃当前章的失败生成缓存，保留已定稿章节。' : '') +
+              '未完成步骤可能继续把相关书稿发送给所选模型，并产生费用。',
+            send,
+          )
         if (action === 'cancel') return confirmBox('取消任务', '已完成的数据会保留。', send)
         await send()
       },
@@ -731,11 +800,21 @@ function jobsHtml(jobs) {
             ),
             hint(fmt(j.done) + ' / ' + fmt(j.total)),
           ) +
+            hint(
+              studioUI.clock(j.changed) +
+                (j.status === 'complete'
+                  ? '　历时 ' + studioUI.span((Date.parse(j.changed) - Date.parse(j.created)) / 1000)
+                  : ''),
+            ) +
             (j.error ? err(j.error) : '') +
             wrap(
               (['queued', 'running'].includes(j.status) ? control(j, 'pause', '暂停') : '') +
                 (['paused', 'failed'].includes(j.status)
-                  ? control(j, 'resume', '恢复') + control(j, 'cancel', '取消')
+                  ? control(j, 'resume', '恢复') +
+                    (j.kind === 'serial' && j.status === 'failed'
+                      ? control(j, 'resume', '重新生成本章', true)
+                      : '') +
+                    control(j, 'cancel', '取消')
                   : ''),
             ),
         ),
@@ -747,19 +826,26 @@ function watch(id) {
   setTimeout(async () => {
     if (id !== rev) return
     try {
-      if (!document.hidden && !dialog.open) {
+      await studioUI.update(() => id === rev)
+      if (id !== rev || document.hidden || dialog.open) return
+      if (page === 'library') {
         const latest = await ask('status')
         if (id !== rev) return
-        status = latest
+        const changed = JSON.stringify(latest.jobs) !== JSON.stringify(status.jobs.slice(0, 5))
+        status = { ...latest, jobs: status.jobs }
         $('#progress').innerHTML = progress()
-        $('#jobs').innerHTML = jobsHtml(status.jobs)
-        if (!status.jobs.some((j) => ['running', 'queued', 'pausing'].includes(j.status)))
-          return refresh('任务状态已更新')
+        if (changed) {
+          const updated = await ask('jobs')
+          if (id !== rev) return
+          status.jobs = updated.jobs
+          $('#jobs').innerHTML = jobsHtml(status.jobs)
+        }
       }
-    } catch (err) {
-      toast(err.message, true)
+    } catch (error) {
+      if (id === rev) toast(error.message, true)
+    } finally {
+      if (id === rev) watch(id)
     }
-    watch(id)
   }, 6000)
 }
 function extract() {
@@ -779,7 +865,8 @@ function extract() {
         '选定全书范围',
         () => {
           $('[name=start]', dialog).value = 1
-          $('[name=end]', dialog).value = input('origin') === 'source' ? status.source : status.latest
+          $('[name=end]', dialog).value =
+            input('origin') === 'source' ? status.source - studioUI.offset() : status.latest
         },
         'bare',
       ) +
@@ -795,10 +882,15 @@ function extract() {
             !Number.isInteger(end) ||
             start < 1 ||
             end < start ||
-            end > (origin ? status.source : status.latest)
+            end > (origin ? status.source - studioUI.offset() : status.latest)
           )
             throw Error('请选择书内的有效章号')
-          await ask('extract', { origin, start, end, confirm: true })
+          await ask('extract', {
+            origin,
+            start: origin ? studioUI.ordinal(start) : start,
+            end: origin ? studioUI.ordinal(end) : end,
+            confirm: true,
+          })
           await refresh('已提交提取任务')
         },
         'primary',
@@ -815,6 +907,7 @@ async function library() {
   const s = status,
     style = await ask('style')
   return (
+    studioUI.dashboard() +
     grid(
       stack(
         box(
@@ -875,7 +968,14 @@ async function library() {
                 wrap(
                   btn(
                     '打开原文',
-                    () => reader({ chapter: num('chapter', app), origin: input('part', app) === 'source' }),
+                    () =>
+                      reader({
+                        chapter:
+                          input('part', app) === 'source'
+                            ? studioUI.ordinal(num('chapter', app))
+                            : num('chapter', app),
+                        origin: input('part', app) === 'source',
+                      }),
                     'primary',
                     'book',
                   ) +
@@ -883,7 +983,7 @@ async function library() {
                     (s.latest ? ref({ origin: false, chapter: s.latest }) : ''),
                 ),
             ),
-            hint(s.source + ' 章原著 · ' + s.latest + ' 章续作'),
+            hint(s.source - studioUI.offset() + ' 章原著 · ' + s.latest + ' 章续作'),
             'scroll',
           ) +
             box(
@@ -901,7 +1001,7 @@ async function library() {
           row(
             split(
               btn(b.book, () => changeBook(b.book), 'bare', 'book'),
-              hint(fmt(b.source) + ' 章原著 · ' + fmt(b.latest) + ' 章续作 · ' + fmt(b.characters) + ' 字符'),
+              hint(fmt(b.source) + ' 篇原著 · ' + fmt(b.latest) + ' 章续作 · ' + fmt(b.characters) + ' 字符'),
             ),
           ),
         )
@@ -1040,6 +1140,10 @@ async function doSearch() {
     end: num('end', app) || null,
     hybrid: input('hybrid', app) === 'yes',
     limit: 12,
+  }
+  if (args.origin === true) {
+    args.start = studioUI.ordinal(args.start)
+    if (args.end) args.end = studioUI.ordinal(args.end)
   }
   const t = performance.now()
   let result
@@ -1191,7 +1295,13 @@ async function characters() {
             '回溯',
             () => {
               cutoff = num('until', app)
-                ? { origin: input('scope', app) === 'source', end: num('until', app) }
+                ? {
+                    origin: input('scope', app) === 'source',
+                    end:
+                      input('scope', app) === 'source'
+                        ? studioUI.ordinal(num('until', app))
+                        : num('until', app),
+                  }
                 : null
               return navigate('graph')
             },
@@ -1629,9 +1739,7 @@ async function writing() {
     )
     .join('')
   return (
-    note(
-      '从这里发送请求后，在 Windows 锻炉的「长篇记忆 → 续写」页审核。只有本机已批准细纲的章节才能进入写作流程。',
-    ) +
+    note('此处为 Windows 锻炉收件箱，须在电脑端审核。电脑关机时请用「N100 创作台」直接执行任务。') +
     grid(
       stack(
         box(
@@ -1767,11 +1875,13 @@ async function models() {
             ),
             d.selected[key]
               ? chip(
-                  d.bridge.includes(d.selected[key])
-                    ? d.online.includes(d.selected[key])
-                      ? 'DSH 在线'
-                      : '等待 DSH'
-                    : '服务端',
+                  d.server?.includes(d.selected[key])
+                    ? 'N100 直连'
+                    : d.bridge.includes(d.selected[key])
+                      ? d.online.includes(d.selected[key])
+                        ? 'DSH 在线'
+                        : '等待 DSH'
+                      : '服务端',
                 )
               : '',
           ),

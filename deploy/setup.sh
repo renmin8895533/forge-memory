@@ -5,7 +5,14 @@ compose(){
   if docker compose version >/dev/null 2>&1; then docker compose "$@"; else docker-compose "$@"; fi
 }
 compose version
-mkdir -p models books
+mkdir -p models books .forge-build ../forge-state/projects ../forge-state/secrets
+chmod 700 ../forge-state ../forge-state/projects ../forge-state/secrets
+chown 10001:10001 ../forge-state/projects ../forge-state/secrets
+if [ ! -f .forge-build/forge.tgz ]; then
+  curl -fSL --retry 3 "https://registry.npmjs.org/dsh-novel-forge/-/dsh-novel-forge-1.15.16.tgz" -o .forge-build/forge.tgz.part
+  mv .forge-build/forge.tgz.part .forge-build/forge.tgz
+fi
+echo '74421e6875864f54ada13f6b4ecba04db41c5ecb4c0c10e94080d2240c4163df  .forge-build/forge.tgz' | sha256sum -c -
 if [ ! -f .env ]; then
   (umask 077; printf 'DB_PASSWORD=%s\nFORGE_TOKEN=%s\n' "$(openssl rand -hex 24)" "$(openssl rand -hex 32)" >.env)
 fi
@@ -25,7 +32,8 @@ fetch_model onnx/model_int8.onnx a206e10e995aa2a833924bcd725ba5dd6c3425cd34bac3c
 compose config --quiet
 if [ -n "${FORGE_BASE:-}" ]; then
   docker image inspect "$FORGE_BASE" >/dev/null
-  docker build --pull=false --network none --build-arg "FORGE_BASE=$FORGE_BASE" -f deploy/Dockerfile -t forge-memory-api:latest .
+  if docker image inspect forge-node:22-local >/dev/null 2>&1; then NODE_BASE=forge-node:22-local; fi
+  docker build --pull=false --network none --build-arg "NODE_BASE=${NODE_BASE:-node:22-bookworm-slim}" --build-arg "FORGE_BASE=$FORGE_BASE" -f deploy/Dockerfile -t forge-memory-api:latest .
 else
   compose build api
 fi

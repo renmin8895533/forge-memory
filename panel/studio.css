@@ -1,0 +1,243 @@
+/* Reading map and revision desk. Native progress elements also work under the strict CSP. */
+.tracks {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 0;
+  margin: 3px 0 18px;
+}
+.track {
+  min-width: 0;
+  font-size: 14px;
+  padding: 3px 20px;
+  border-left: 1px solid var(--line);
+}
+.track:first-child {
+  padding-left: 0;
+  border: 0;
+}
+.track:last-child {
+  padding-right: 0;
+}
+.track strong {
+  font-weight: 600;
+}
+.track b {
+  color: var(--forest);
+  font-variant-numeric: tabular-nums;
+}
+.track .bar {
+  display: block;
+  margin: 11px 0 8px;
+  height: 7px;
+  width: 100%;
+}
+.track:nth-child(2) .bar::-webkit-progress-value {
+  background: #af7949;
+}
+.track:nth-child(3) .bar::-webkit-progress-value {
+  background: #547e83;
+}
+.track:nth-child(4) .bar::-webkit-progress-value {
+  background: #829767;
+}
+.pulse {
+  padding-top: 12px;
+  border-top: 1px solid var(--line);
+}
+.pulse .track {
+  padding: 13px 0 0;
+  border: 0;
+}
+.pulse .bar {
+  height: 4px;
+}
+.atlas {
+  display: grid;
+  grid-template-columns: minmax(250px, 0.75fr) minmax(0, 1.5fr);
+  gap: 20px;
+  align-items: start;
+}
+.atlas > .stack:first-child {
+  position: sticky;
+  top: 90px;
+}
+.atlas .grid {
+  grid-template-columns: minmax(0, 1fr) minmax(75px, 0.36fr);
+}
+.atlas .leaf {
+  background: linear-gradient(145deg, #fefcf6 0%, #fff 70%);
+  border: 1px solid #e7e2d6;
+  overflow-wrap: anywhere;
+}
+.leaf h3,
+.compare h3 {
+  font-family: var(--serif);
+  font-weight: 650;
+  font-size: 21px;
+  letter-spacing: 0.025em;
+  margin: 0 0 10px;
+}
+.leaf > .flex:last-child {
+  margin-top: 15px;
+}
+.leaf .prose {
+  font-size: 15px;
+  line-height: 1.95;
+  padding: 0.3em 0;
+}
+.leaf details {
+  margin-top: 12px;
+}
+.leaf q {
+  color: var(--forest);
+}
+.beat {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 14px;
+  align-items: baseline;
+  border-bottom: 1px dashed var(--line);
+  padding: 8px 0;
+}
+.beat .bare {
+  min-width: 64px;
+  justify-content: flex-start;
+  white-space: nowrap;
+  color: #966132;
+}
+.prose {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  line-height: 1.9;
+}
+.budget {
+  border: 1px solid #dce9de;
+  background: #f4f8f2;
+  border-radius: 10px;
+  color: #376556;
+  padding: 12px 14px;
+  font-size: 13px;
+}
+.columns.workshop,
+.columns.writing-desk {
+  align-items: start;
+  grid-template-columns: minmax(0, 1.55fr) minmax(280px, 1fr);
+}
+.workshop textarea,
+.writing-desk textarea,
+textarea[name='hand-text'] {
+  line-height: 1.85;
+  resize: vertical;
+}
+.workshop [name='work-text'],
+.writing-desk [name='outline'] {
+  min-height: 255px;
+}
+.writing-desk [name='plan'] {
+  min-height: 180px;
+}
+.writing-desk [name='edit-number'] {
+  max-width: 102px;
+}
+textarea[name='hand-text'] {
+  min-height: 44vh;
+}
+.compare {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 16px;
+  align-items: start;
+}
+.compare article {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  padding: 14px;
+  border: 1px solid var(--line);
+  border-radius: 13px;
+}
+.compare p {
+  padding: 5px 10px;
+  line-height: 1.9;
+  white-space: pre-wrap;
+  margin: 6px 0;
+}
+.compare .edited {
+  background: #fbf4e9;
+  border-left: 3px solid #c89b6e;
+}
+.compare article:last-child .edited {
+  background: #eff7f1;
+  border-color: #76a98a;
+}
+#versions .entry {
+  overflow-wrap: anywhere;
+}
+#live-jobs .entry > .flex:first-child {
+  align-items: baseline;
+}
+#live-jobs .entry > .flex:last-child:empty {
+  display: none;
+}
+@media (max-width: 1250px) {
+  .tracks {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 18px;
+  }
+  .track {
+    border: 0;
+    padding: 0;
+  }
+  .atlas > .stack:first-child {
+    position: static;
+  }
+}
+@media (max-width: 1000px) {
+  .atlas,
+  .columns.workshop,
+  .columns.writing-desk {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .atlas .grid {
+    grid-template-columns: minmax(0, 1fr) minmax(85px, 0.38fr);
+  }
+}
+@media (max-width: 620px) {
+  .tracks {
+    gap: 18px 15px;
+  }
+  .track {
+    font-size: 13px;
+  }
+  .track .muted {
+    font-size: 12px;
+  }
+  .track .bar {
+    margin: 8px 0 6px;
+  }
+  .track .flex.split {
+    gap: 3px;
+  }
+  .leaf h3 {
+    font-size: 18px;
+  }
+  .compare {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .beat {
+    gap: 4px;
+  }
+  .beat .bare {
+    min-width: 58px;
+  }
+  .leaf .prose {
+    font-size: 14px;
+  }
+  .atlas .grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+@media (max-width: 360px) {
+  .tracks {
+    grid-template-columns: 1fr;
+  }
+}

@@ -38,13 +38,15 @@ def init(db):
       book text PRIMARY KEY, digest text NOT NULL, chapters integer NOT NULL,
       chars integer NOT NULL, created_at timestamptz NOT NULL DEFAULT now());
     """)
+    import atelier
     import continuity
     import jobs
     import lore
     import model_router
+    import reading
     import writing
 
-    for module in (jobs, lore, model_router, writing, continuity):
+    for module in (jobs, lore, model_router, writing, continuity, reading, atelier):
         module.init(db)
 
 

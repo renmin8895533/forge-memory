@@ -22,17 +22,21 @@ PREFIX = "/forge/"
 STATIC = {
     "": "index.html",
     "app.js": "app.js",
+    "studio.js": "studio.js",
+    "studio.css": "studio.css",
     "style.css": "style.css",
     "river.svg": "river.svg",
     "mark.svg": "mark.svg",
 }
 READ = frozenset(
-    "status books chapter graph timeline review_queue card style recall jobs runs models ballot".split()
+    "status books chapter graph timeline review_queue card style recall jobs runs models ballot library reading map desk versions manuscript inspect".split()
 )
 WRITE = frozenset(
-    "edit upload preview import index pause cancel rule archive_rule propose withdraw score choose reveal halt configure".split()
+    "edit upload preview import index outline project keep pause cancel rule archive_rule propose withdraw score choose reveal halt configure".split()
 )
-BILLABLE = frozenset(["probe", "extract", "resume"])
+BILLABLE = frozenset(
+    ["probe", "extract", "resume", "refine", "workshop", "serial", "audition", "reconcile"]
+)
 TTL = 8 * 3600
 IDLE = 45 * 60
 

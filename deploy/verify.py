@@ -7,6 +7,7 @@ import urllib.error
 import urllib.request
 
 from bge import encode
+from hosted import native
 
 
 def get(path, body=None, *, auth=True):
@@ -29,7 +30,7 @@ if __name__ == "__main__":
             if i == 24:
                 raise
             time.sleep(2)
-    if info.get("version") != "0.6.0" or not info.get("pgvector"):
+    if info.get("version") != "0.7.0" or not info.get("pgvector"):
         raise RuntimeError("wrong version or missing pgvector")
     try:
         get("health", auth=False)
@@ -41,4 +42,6 @@ if __name__ == "__main__":
         raise RuntimeError("invalid status response")
     if len(encode(["测试"])[0]) != 1024:
         raise RuntimeError("BGE output size")
-    print("Forge Memory 0.6.0 OK: authenticated API, PostgreSQL, pgvector, BGE-M3 1024")
+    if not isinstance(native("scan", "Forge", text="雨停了。船还没有靠岸。")["score"], (int, float)):
+        raise RuntimeError("DSH scan unavailable")
+    print("Forge Memory 0.7.0 OK: authenticated API, PostgreSQL, pgvector, BGE-M3 1024")

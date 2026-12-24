@@ -13,16 +13,19 @@ from psycopg.types.json import Jsonb
 from pydantic import BaseModel, ConfigDict, Field, StrictInt
 
 import archive_pg as pg
+import atelier
 import batch
 import continuity
+import hosted
 import jobs
 import lore
 import manuscript
 import model_router as models
+import reading
 import story
 import writing
 
-VERSION = "0.6.0"
+VERSION = "0.7.0"
 
 
 @asynccontextmanager
@@ -104,6 +107,21 @@ class Request(BaseModel):
         "preview",
         "import",
         "index",
+        "outline",
+        "library",
+        "desk",
+        "project",
+        "refine",
+        "workshop",
+        "versions",
+        "manuscript",
+        "inspect",
+        "keep",
+        "serial",
+        "audition",
+        "reconcile",
+        "reading",
+        "map",
         "extract",
         "jobs",
         "pause",
@@ -160,6 +178,10 @@ class Request(BaseModel):
     digest: str = Field(default="", max_length=64)
     index: int = Field(default=0, ge=0, le=59)
     auto_index: bool = True
+    auto_outline: bool = False
+    mode: str = Field(default="", max_length=24)
+    target: int = Field(default=0, ge=0, le=12000)
+    revise: bool = False
     job: str = Field(default="", max_length=64)
     role: Literal["EXTRACT", "PLAN", "WRITE", "REVIEW"] = "EXTRACT"
     model: str = Field(default="", max_length=256)
@@ -210,13 +232,78 @@ def handle(req: Request):
     with pg.connect() as db:
         if a == "books":
             return {"books": pg.catalogue(db)}
+        if a == "library":
+            return hosted.report(db, book)
+        if a == "desk":
+            return hosted.native("desk", book, chapter=req.chapter)
+        if a == "project":
+            return hosted.edit(db, book, req.mode, req.chapter, req.text, req.digest, req.query, req.kind)
+        if a in ("serial", "reconcile", "audition"):
+            return jobs.enqueue(
+                db, book, a, dict(chapter=req.chapter, count=req.count, query=req.query, stamp=req.digest)
+            )
+        if a == "refine":
+            return jobs.enqueue(db, book, a, dict(start=req.start, end=req.end))
+        if a == "workshop":
+            return jobs.enqueue(
+                db,
+                book,
+                a,
+                req.model_dump(
+                    include={
+                        "mode",
+                        "chapter",
+                        "query",
+                        "text",
+                        "feedback",
+                        "target",
+                        "revise",
+                        "origin",
+                        "start",
+                    }
+                ),
+            )
+        if a == "versions":
+            return dict(items=atelier.versions(db, book, req.limit, req.offset))
+        if a == "manuscript":
+            return atelier.manuscript(db, book, req.key)
+        if a in ("inspect", "keep"):
+            value = atelier.string(req.text, 30000)
+            if req.mode not in ("rewrite", "voice", "polish", "plan", ""):
+                raise ValueError("请检查修订类型")
+            source = atelier.manuscript(db, book, req.key)["data"]["text"] if req.key else ""
+            if a == "inspect":
+                reference = (
+                    "\n".join(s for _, s in atelier.excerpt(db, book, req.start))
+                    if req.origin
+                    else source
+                )
+                return atelier.diagnostics(value, reference, req.mode)
+            key = atelier.put(
+                db,
+                book,
+                None,
+                "manual",
+                req.mode or "polish",
+                req.chapter,
+                source,
+                dict(
+                    text=value,
+                    note=req.query[:360],
+                    parent=req.key,
+                    checks=atelier.diagnostics(value, source, req.mode),
+                ),
+            )
+            return dict(key=key)
         if a == "status":
             return dict(
                 **pg.status(db, book),
                 version=VERSION,
+                outline=reading.tally(db, book),
                 jobs=jobs.list_jobs(db, book)[:5],
                 budget=models.budget(db),
                 bridge=models.relay.online(),
+                server=list(models.native_routes()),
             )
         if a == "chapter":
             return pg.chapter(db, book, req.origin is not False, req.chapter)
@@ -256,13 +343,22 @@ def handle(req: Request):
             return manuscript.preview(jobs.uploaded(db, book, req.upload))
         if a == "import":
             return jobs.enqueue(
-                db, book, a, dict(upload=req.upload, digest=req.digest, index=req.auto_index)
+                db,
+                book,
+                a,
+                dict(
+                    upload=req.upload, digest=req.digest, index=req.auto_index, outline=req.auto_outline
+                ),
             )
         if a == "jobs":
             return {"jobs": jobs.list_jobs(db, book)}
         if a in ("pause", "resume", "cancel"):
-            return jobs.control(db, book, req.job, a)
-        if a in ("index", "extract"):
+            return jobs.control(db, book, req.job, a, req.renew)
+        if a == "reading":
+            return reading.page(db, book, req.start, req.limit, req.query)
+        if a == "map":
+            return reading.summary(db, book)
+        if a in ("index", "extract", "outline"):
             params = dict(origin=req.origin, start=req.start, end=req.end) if a == "extract" else {}
             return jobs.enqueue(db, book, a, params)
         if a == "card":
@@ -299,8 +395,29 @@ def handle(req: Request):
                 requests=continuity.requests(db, book),
             )
         if a == "begin":
-            return batch.begin(db, book, req.chapter, req.count, req.query, req.run, req.renew)
+            if req.run:
+                linked = db.execute(
+                    """SELECT status FROM fm_job WHERE book=%s AND kind='serial'
+                AND params->>'run'=%s FOR UPDATE""",
+                    (book, req.run),
+                ).fetchone()
+                if linked and linked[0] != "running":
+                    raise ValueError("请从服务器任务列表恢复这个批次")
+            value = batch.begin(db, book, req.chapter, req.count, req.query, req.run, req.renew)
+            if req.run and req.renew:
+                db.execute(
+                    """UPDATE fm_job SET params=params-'renew'
+                  WHERE book=%s AND kind='serial' AND params->>'run'=%s""",
+                    (book, req.run),
+                )
+            return value
         if a in ("progress", "halt", "done", "failed"):
+            if a == "done":
+                db.execute(
+                    """UPDATE fm_job SET done=greatest(done,least(total,%s-(params->>'chapter')::int+1)),
+                changed=now() WHERE book=%s AND kind='serial' AND params->>'run'=%s AND status IN ('running','pausing')""",
+                    (req.chapter, book, req.run),
+                )
             return batch.checkpoint(db, book, req.run, a, req.chapter, req.feedback, epoch=req.epoch)
         if a == "models":
             return models.info(db, book)

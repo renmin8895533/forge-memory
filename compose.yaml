@@ -31,10 +31,15 @@ services:
       BGE_DIR: /models
       BGE_THREADS: "2"
       RAYON_NUM_THREADS: "2"
+      OPENBLAS_NUM_THREADS: "1"
+      FORGE_NATIVE_ROUTES: /run/forge/models.json
+      FORGE_PROJECTS: /work
     env_file: model.env
     volumes:
       - ./models:/models:ro
       - ./books:/books:ro
+      - ../forge-state/projects:/work
+      - ../forge-state/secrets:/run/forge:ro
     cpus: 2
     stop_grace_period: 30s
     cap_drop: [ALL]

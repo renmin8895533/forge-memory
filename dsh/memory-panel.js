@@ -136,7 +136,17 @@ const fmStates = {
   complete: '完成',
   cancelled: '已取消',
 }
-const fmJobLabels = { index: '向量化', extract: '提取记忆', import: '导入原著' }
+const fmJobLabels = {
+  index: '向量化',
+  extract: '提取记忆',
+  import: '导入原著',
+  outline: '本地摘纲',
+  refine: '模型精读',
+  workshop: '写作与修订',
+  serial: '服务器批量续写',
+  audition: '服务器盲测',
+  reconcile: '服务器同步',
+}
 
 function fmApi(action, book, params = {}, session) {
   return apiFetch('/memory', {
@@ -528,7 +538,17 @@ function FmLibrary(p) {
               fmTxt('fm-meta', j.done + ' / ' + j.total),
               fmTxt('fm-grow fm-small', fmStates[j.status]),
               ['failed', 'paused'].includes(j.status) &&
-                fmBtn('恢复', () => submit('resume', { job: j.id }), 'small'),
+                fmBtn(
+                  '恢复',
+                  () => {
+                    if (
+                      ['index', 'import', 'outline'].includes(j.kind) ||
+                      window.confirm('恢复后可能继续将书稿发送给模型并发生费用，确认继续？')
+                    )
+                      return submit('resume', { job: j.id })
+                  },
+                  'small',
+                ),
               ['running', 'queued'].includes(j.status) &&
                 fmBtn('暂停', () => submit('pause', { job: j.id }), 'small'),
               ['failed', 'paused', 'queued'].includes(j.status) &&
@@ -557,6 +577,18 @@ function FmLibrary(p) {
             'BGE-M3  ·  ' + fmNum(s.indexed) + ' / ' + fmNum(s.paragraphs) + ' 段',
           ),
           h(FmTrack, { value: s.indexed, total: s.paragraphs }),
+          s.outline &&
+            fmTxt(
+              'fm-meta',
+              '本地摘纲 ' +
+                fmNum(s.outline.ready) +
+                ' / ' +
+                fmNum(s.outline.total) +
+                ' 篇　模型精读 ' +
+                fmNum(s.outline.refined) +
+                ' 篇',
+            ),
+          s.outline && h(FmTrack, { value: s.outline.ready, total: s.outline.total }),
           fmD(
             'fm-row wrap',
             fmBtn('检索原文', () => switchTab('search'), 'main', 'search'),
@@ -730,7 +762,12 @@ function FmUpload({ ask, busy, run, switchTab, setMessage, reload }) {
     })
   const commit = () =>
     run('正在提交书稿', async () => {
-      await ask('import', { upload: report.upload, digest: report.digest, auto_index: index })
+      await ask('import', {
+        upload: report.upload,
+        digest: report.digest,
+        auto_index: index,
+        auto_outline: true,
+      })
       switchTab('library')
       await reload()
       setMessage('导入已提交，进度会自动刷新')
@@ -1660,11 +1697,13 @@ function FmModels({ ask, run, setError, setMessage, switchTab, busy }) {
           routes[role] &&
             fmTxt(
               'fm-chip',
-              data.bridge.includes(routes[role])
-                ? data.online.includes(routes[role])
-                  ? 'DSH 已连接'
-                  : 'DSH 等待连接'
-                : '服务器直连',
+              data.server?.includes(routes[role])
+                ? 'N100 直连'
+                : data.bridge.includes(routes[role])
+                  ? data.online.includes(routes[role])
+                    ? 'DSH 已连接'
+                    : 'DSH 等待连接'
+                  : '服务器直连',
             ),
         ),
         fmSelect(

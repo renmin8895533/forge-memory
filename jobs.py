@@ -6,8 +6,12 @@ from threading import Event, Thread
 from psycopg.types.json import Jsonb
 
 import archive_pg as pg
+import atelier
+import batch
+import hosted
 import manuscript
 import model_router
+import reading
 import story
 
 
@@ -75,12 +79,17 @@ def list_jobs(db, book):
             done=done,
             total=total,
             error=error,
+            created=created.isoformat(),
             changed=changed.isoformat(),
-            params={k: v for k, v in params.items() if k in ("origin", "start", "end")},
+            params={
+                k: v
+                for k, v in params.items()
+                if k in ("origin", "start", "end", "chapter", "mode", "run", "ticket")
+            },
         )
-        for id, kind, status, done, total, error, changed, params in db.execute(
+        for id, kind, status, done, total, error, changed, params, created in db.execute(
             """
-           SELECT id,kind,status,done,total,error,changed,params FROM fm_job WHERE book=%s
+           SELECT id,kind,status,done,total,error,changed,params,created FROM fm_job WHERE book=%s
            ORDER BY changed DESC,created DESC LIMIT 30""",
             (book,),
         )
@@ -105,6 +114,21 @@ def enqueue(db, book, kind, params):
         total = report["chapters"]
     elif kind == "index":
         total = pg.status(db, book)["remaining"]
+    elif kind == "outline":
+        total = len(reading.pending(db, book))
+    elif kind in ("serial", "audition", "reconcile"):
+        total = hosted.prepare(db, book, kind, params)
+    elif kind == "workshop":
+        total = atelier.prepare(db, book, params)
+    elif kind == "refine":
+        if not params["end"] or params["end"] - params["start"] >= 50:
+            raise ValueError("请限定单次精读为 1 至 50 章")
+        chapters = atelier.todo(db, book, **params)
+        if any(c[2] > 25000 for c in chapters):
+            raise ValueError("含超长章，请拆分后精读")
+        if not model_router.choices(db, book)["EXTRACT"]:
+            raise ValueError("缺少精读模型")
+        total = len(chapters)
     elif kind == "extract":
         if not model_router.choices(db, book)["EXTRACT"]:
             raise ValueError("请先配置记忆提取模型")
@@ -123,7 +147,7 @@ def enqueue(db, book, kind, params):
     return dict(job=id, total=total)
 
 
-def control(db, book, id, action):
+def control(db, book, id, action, renew=False):
     db.execute("SELECT pg_advisory_xact_lock(hashtext(%s))", (book,))
     row = db.execute(
         "SELECT status FROM fm_job WHERE book=%s AND id=%s FOR UPDATE", (book, id)
@@ -143,6 +167,24 @@ def control(db, book, id, action):
         new = "cancelled"
     else:
         raise ValueError("当前任务状态不允许此操作")
+    if renew:
+        if (
+            action != "resume"
+            or status != "failed"
+            or not db.execute(
+                """UPDATE fm_job
+        SET params=params||'{"renew":true}'::jsonb WHERE book=%s AND id=%s AND kind='serial'
+        RETURNING id""",
+                (book, id),
+            ).fetchone()
+        ):
+            raise ValueError("仅允许失败批次重新生成当前章")
+    if action in ("pause", "cancel"):
+        linked = db.execute(
+            "SELECT params->>'run' FROM fm_job WHERE id=%s AND kind='serial'", (id,)
+        ).fetchone()
+        if linked and linked[0]:
+            batch.checkpoint(db, book, linked[0], "halt", 1)
     db.execute("UPDATE fm_job SET status=%s,error='',changed=now() WHERE id=%s", (new, id))
     return dict(job=id, status=new)
 
@@ -176,11 +218,35 @@ def execute(db, job, stopping):
                     db.execute(
                         "UPDATE fm_job SET done=total,status='complete',changed=now() WHERE id=%s", (id,)
                     )
-                    enqueue(db, book, "index", {})
+                    follow = enqueue(
+                        db, book, "index", {"outline": True} if params.get("outline") else {}
+                    )
+                    if params.get("outline") and not follow.get("total"):
+                        enqueue(db, book, "outline", {})
+                elif params.get("outline"):
+                    db.execute(
+                        "UPDATE fm_job SET done=total,status='complete',changed=now() WHERE id=%s", (id,)
+                    )
+                    enqueue(db, book, "outline", {})
                 db.commit()
             elif kind == "index":
                 done = max(0, total - pg.status(db, book)["remaining"])
                 pg.sync(db, book, progress)
+                if params.get("outline"):
+                    db.execute(
+                        "UPDATE fm_job SET done=total,status='complete',changed=now() WHERE id=%s", (id,)
+                    )
+                    enqueue(db, book, "outline", {})
+            elif kind == "outline":
+                done = max(0, total - len(reading.pending(db, book)))
+                reading.run(db, book, progress)
+            elif kind == "refine":
+                done = max(0, total - len(atelier.todo(db, book, **params)))
+                atelier.refine(db, book, progress=progress, **params)
+            elif kind == "workshop":
+                atelier.execute(db, book, id, params, progress)
+            elif kind in ("serial", "audition", "reconcile"):
+                hosted.execute(db, id, book, kind, params, progress)
             elif kind == "extract":
                 story.extract_pending(db, book, progress=progress, **params)
         db.execute("UPDATE fm_job SET status='complete',done=total,changed=now() WHERE id=%s", (id,))
@@ -190,14 +256,18 @@ def execute(db, job, stopping):
     except Exception as exc:
         db.rollback()
         reason = str(exc)[:320] if isinstance(exc, (ValueError, LookupError)) else type(exc).__name__
-        db.execute("UPDATE fm_job SET status='failed',changed=now(),error=%s WHERE id=%s", (reason, id))
+        db.execute(
+            """UPDATE fm_job SET status=CASE WHEN status='pausing' THEN 'paused' ELSE 'failed' END,
+                   changed=now(),error=CASE WHEN status='pausing' THEN '' ELSE %s END WHERE id=%s""",
+            (reason, id),
+        )
     db.commit()
 
 
 def claim(db, extract=False):
     row = db.execute(
         """UPDATE fm_job SET status='running',changed=now() WHERE id=(
-        SELECT id FROM fm_job WHERE status='queued' AND (kind='extract')=%s
+        SELECT id FROM fm_job WHERE status='queued' AND (kind IN ('extract','refine','workshop','serial','audition','reconcile'))=%s
         ORDER BY created LIMIT 1 FOR UPDATE SKIP LOCKED)
         RETURNING id,book,kind,params,done,total""",
         (extract,),
@@ -226,9 +296,9 @@ class Worker:
                     # A crashed worker left its last transaction rolled back. Never
                     # reissue a paid request without an explicit resume.
                     db.execute(
-                        """UPDATE fm_job SET status=CASE WHEN kind='extract' OR status='pausing'
+                        """UPDATE fm_job SET status=CASE WHEN kind IN ('extract','refine','workshop','serial','audition','reconcile') OR status='pausing'
                                THEN 'paused' ELSE 'queued' END,changed=now() WHERE status IN ('running','pausing')
-                               AND (kind='extract')=%s""",
+                               AND (kind IN ('extract','refine','workshop','serial','audition','reconcile'))=%s""",
                         (extract,),
                     )
                     db.commit()

@@ -5,6 +5,13 @@ import { remote } from './forge-connection.js'
 const direct = new Set([
   'books',
   'status',
+  'reading',
+  'map',
+  'outline',
+  'desk',
+  'library',
+  'versions',
+  'manuscript',
   'models',
   'configure',
   'probe',

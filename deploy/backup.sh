@@ -10,12 +10,17 @@ docker exec forge-memory-db-1 pg_dump -U forge -Fc forge >"$dir/archive.dump"
 docker exec -i forge-memory-db-1 pg_restore --list <"$dir/archive.dump" >"$dir/contents.list"
 grep -q 'TABLE DATA public fm_chapter ' "$dir/contents.list"
 set -- .env compose.yaml deploy .dockerignore ./*.py
-for file in model.env panel.env panel; do
+for file in model.env panel.env panel dsh skills; do
   if [ -e "$file" ]; then set -- "$@" "$file"; fi
 done
 tar -czf "$dir/service.tgz" "$@"
 if docker image inspect forge-memory-api:latest >/dev/null 2>&1; then
   docker tag forge-memory-api:latest "forge-memory-api:${dir##*/}"
 fi
-(cd "$dir" && sha256sum service.tgz archive.dump >SHA256SUMS && sha256sum -c SHA256SUMS)
+set -- service.tgz archive.dump
+if [ -d ../forge-state/projects ]; then
+  tar -czf "$dir/projects.tgz" -C ../forge-state projects
+  set -- "$@" projects.tgz
+fi
+(cd "$dir" && sha256sum "$@" >SHA256SUMS && sha256sum -c SHA256SUMS)
 echo "Backup $dir"

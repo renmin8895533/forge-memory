@@ -12,3 +12,5 @@ books/
 models/
 *.dump
 node_modules/
+.forge-build/
+forge-state/

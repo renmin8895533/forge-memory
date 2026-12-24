@@ -14,6 +14,7 @@ import time
 from contextlib import contextmanager, nullcontext
 from contextvars import ContextVar
 from dataclasses import dataclass, field
+from pathlib import Path
 from urllib.parse import urlsplit
 
 import httpx
@@ -47,8 +48,50 @@ def _list(value):
     return list(dict.fromkeys(x.strip() for x in value.split(",") if x.strip()))
 
 
+def native_routes():
+    """Only the API user can read this file. Return aliases, never keys, to clients."""
+    path = os.getenv("FORGE_NATIVE_ROUTES")
+    if not path:
+        return {}
+    try:
+        file = Path(path)
+        if not file.exists():
+            return {}
+        if file.stat().st_mode & 0o077:
+            raise ValueError
+        data = json.loads(file.read_text("utf-8"))
+        if not isinstance(data, dict):
+            raise ValueError
+        for name, route in data.items():
+            if not name or len(name) > 160 or not isinstance(route, dict):
+                raise ValueError
+            if any(
+                not isinstance(route.get(field), str)
+                or not route[field].strip()
+                or any(ord(c) < 32 for c in route[field])
+                for field in ("url", "model", "key")
+            ):
+                raise ValueError
+            url = urlsplit(route["url"])
+            if (
+                url.scheme != "https"
+                or not url.hostname
+                or url.username
+                or url.password
+                or url.query
+                or url.fragment
+            ):
+                raise ValueError
+            if not url.path.rstrip("/").endswith(("/responses", "/chat/completions")):
+                raise ValueError
+        return data
+    except (OSError, ValueError, TypeError):
+        raise ModelError("服务器模型配置或权限无效，请检查只读密钥文件") from None
+
+
 def bridge_models():
-    return _list(os.getenv("FORGE_DSH_MODELS", ""))
+    hosted = native_routes()
+    return [name for name in _list(os.getenv("FORGE_DSH_MODELS", "")) if name not in hosted]
 
 
 def defaults():
@@ -65,7 +108,7 @@ def choices(db, book):
 
 def allowed(role):
     key = "PLAN" if role == "REVIEW" and not os.getenv("REVIEW_URL") else role
-    names = bridge_models()
+    names = list(native_routes()) + bridge_models()
     if os.getenv(key + "_URL"):
         names += _list(os.getenv(key + "_MODELS", "")) + [os.getenv(key + "_MODEL", "")]
         if key == "WRITE":
@@ -116,6 +159,7 @@ def info(db, book):
     return dict(
         selected=choices(db, book),
         options={r: allowed(r) for r in ROLES},
+        server=list(native_routes()),
         bridge=bridge_models(),
         online=relay.online(),
         budget=budget(db),
@@ -270,19 +314,21 @@ def parse_json(text):
 def endpoint(role, task):
     if role == "REVIEW" and not os.getenv("REVIEW_URL"):
         role = "PLAN"
-    url = os.environ[role + "_URL"]
+    route = native_routes().get(task.model)
+    url = route["url"] if route else os.environ[role + "_URL"]
+    target = route["model"] if route else task.model
     parsed = urlsplit(url)
     if parsed.scheme != "https" and not (
         parsed.scheme == "http" and parsed.hostname in ("localhost", "127.0.0.1", "::1")
     ):
         raise ModelError("模型地址须使用 HTTPS 或本机回环地址")
     headers = {}
-    if key := os.getenv(role + "_KEY"):
+    if key := (route["key"] if route else os.getenv(role + "_KEY")):
         headers["Authorization"] = "Bearer " + key
     responses = parsed.path.rstrip("/").endswith("/responses")
     if responses:
         payload = dict(
-            model=task.model,
+            model=target,
             instructions=task.system,
             input=task.prompt,
             max_output_tokens=task.max_tokens,
@@ -290,7 +336,7 @@ def endpoint(role, task):
         )
     else:
         payload = dict(
-            model=task.model,
+            model=target,
             messages=[
                 {"role": "system", "content": task.system},
                 {"role": "user", "content": task.prompt},
@@ -299,7 +345,9 @@ def endpoint(role, task):
             response_format={"type": "json_object"},
         )
     try:
-        r = httpx.post(url, json=payload, headers=headers, follow_redirects=False, timeout=230)
+        r = httpx.post(
+            url, json=payload, headers=headers, follow_redirects=False, timeout=230, trust_env=False
+        )
         if not r.is_success:
             raise ModelError(
                 f"模型服务 HTTP {r.status_code}", r.status_code in (408, 429, 500, 502, 503, 504)

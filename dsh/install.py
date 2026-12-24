@@ -41,7 +41,7 @@ def install(root):
         "registerServerApi(ctx, config, { engine, sessionServices, forgeMemory });",
     )
     index = (
-        """// Modified by Forge Memory 0.6.0. Original license and NOTICE retained.
+        """// Modified by Forge Memory 0.7.0. Original license and NOTICE retained.
 import { memoryTool } from './forge-memory.js';
 import { registerBridge } from './forge-connection.js';
 """
@@ -58,7 +58,7 @@ import { registerBridge } from './forge-connection.js';
         "config, engine, sessionProbe, forgeMemory: deps.forgeMemory,",
     )
     server = (
-        "// Modified by Forge Memory 0.6.0\nimport { handleMemory } from './forge-routes.js';\n" + server
+        "// Modified by Forge Memory 0.7.0\nimport { handleMemory } from './forge-routes.js';\n" + server
     )
     registration = lib / "skill-registration.js"
     extra = """skills.register(novelSkillDefinition());
@@ -77,7 +77,7 @@ import { registerBridge } from './forge-connection.js';
         target.mkdir(exist_ok=True)
         shutil.copyfile(SOURCE.parent / "skills" / name / "SKILL.md", target / "SKILL.md")
     registration.write_text(
-        "// Modified by Forge Memory 0.6.0\n" + registrar, encoding="utf8", newline="\n"
+        "// Modified by Forge Memory 0.7.0\n" + registrar, encoding="utf8", newline="\n"
     )
     panel = (SOURCE / "memory-panel.js").read_text(encoding="utf8")
     css = (SOURCE / "memory-panel.css").read_text(encoding="utf8")
@@ -85,7 +85,7 @@ import { registerBridge } from './forge-connection.js';
     client = once(
         client,
         "function apply(ctx) {",
-        "\n// Modified by Forge Memory 0.6.0\n"
+        "\n// Modified by Forge Memory 0.7.0\n"
         + panel
         + """
 function apply(ctx) {
@@ -100,7 +100,7 @@ function apply(ctx) {
         shutil.copyfile(SOURCE / src, lib / dest)
     for filename, text in (("index.js", index), ("client.js", client), ("server-api.js", server)):
         (lib / filename).write_text(text, encoding="utf8", newline="\n")
-    print("Forge Memory 0.6.0 + dsh-novel-forge 1.15.16")
+    print("Forge Memory 0.7.0 + dsh-novel-forge 1.15.16")
 
 
 if __name__ == "__main__":
