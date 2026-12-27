@@ -17,6 +17,8 @@ def main():
         raise ValueError("不支持的代理操作")
     if data.get("action") == "canvas" and data.get("kind") not in (
         "study",
+        "canon",
+        "auto",
         "skills",
         "marks",
         "branch",

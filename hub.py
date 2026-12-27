@@ -102,8 +102,10 @@ def ops(db, book):
             due=due.isoformat() if due else None,
             priority=p,
             error=e,
+            params=options if k in ("extract", "refine") else {},
         )
-        for i, b, k, s, d, t, due, p, e in db.execute("""SELECT id,book,kind,status,done,total,due,priority,error FROM fm_job
+        for i, b, k, s, d, t, due, p, e, options in db.execute("""SELECT id,book,kind,status,done,total,due,priority,error,
+       jsonb_strip_nulls(jsonb_build_object('parallel',params->'parallel','pack',params->'pack')) FROM fm_job
        ORDER BY (status in ('running','queued','pausing')) DESC,changed DESC limit 50""")
     ]
     costs = [
