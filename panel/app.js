@@ -1,5 +1,6 @@
 import { workspace } from './workspace.js'
 import { studio } from './studio.js'
+import { insights } from './insights.js'
 const $ = (q, root = document) => root.querySelector(q)
 const app = $('#app'),
   dialog = $('#modal'),
@@ -158,8 +159,11 @@ const opts = (values, v) =>
     .join('')
 const select = (label, name, values, v) =>
   '<label>' + e(label) + '<select name="' + name + '">' + opts(values, v) + '</select></label>'
-const field = (label, name, value = '', attrs = '') =>
-  '<label>' + e(label) + '<input name="' + name + '" value="' + e(value) + '" ' + attrs + '></label>'
+const field = (label, name, value = '', attrs = '') => {
+  const history=ui.insights.history(name)
+  const html='<label>' + e(label) + '<input name="' + name + '" value="' + e(value) + '" ' + attrs + '></label>'
+  return history?'<div class="recent-field">'+html+history+'</div>':html
+}
 const area = (label, name, value = '', len = 2000) =>
   '<label>' +
   e(label) +
@@ -184,6 +188,7 @@ const hint = (msg) => '<div class="muted">' + e(msg) + '</div>'
 const note = (msg) => '<div class="note">' + e(msg) + '</div>'
 const content = () => $('#view')
 const modal = (label, html, wide = false) => {
+  ui.release(dialog)
   dialog.innerHTML =
     '<div class="dialog-head flex split"><h2>' +
     e(label) +
@@ -297,6 +302,7 @@ document.addEventListener('keydown',ev=>{
  const cls=['ArrowRight','PageDown'].includes(ev.key)?'.page-next':['ArrowLeft','PageUp'].includes(ev.key)?'.page-back':''
  if(cls){const action=(own||$('.page-jump',app))?.querySelector(cls);if(action){ev.preventDefault();action.click()}}
 })
+const taskName=j=>j.params?.task==='exercise'?'技能对照练习':j.params?.reread?'重新精读':jobNames[j.kind]||j.kind
 const jobNames = {
   lens: '全书拆解',
   create: '整本创作',
@@ -346,12 +352,14 @@ const ui = {
   book: () => book,
   status: () => status,
   trial,
-  jobs: jobNames,
+  jobs: jobNames,taskName,
   release(root) {
     root.querySelectorAll('[data-id]').forEach((el) => handlers.delete(+el.dataset.id))
   },
 }
+ui.insights=insights(ui)
 const studioUI = studio(ui)
+ui.studioUI=studioUI
 const space = workspace({ ...ui, studioUI })
 const trail = []
 const applyTheme = (night) => {
@@ -423,6 +431,7 @@ async function changeBook(next,view='overview') {
   threadFilter = ''
   timelineFilter = ''
   focusName = ''
+  reviewKind='pending';reviewOffset=0
   if (!books.find((b) => b.book === next)) books.push({ book: next })
   await navigate(view)
 }
@@ -698,7 +707,6 @@ function shortThreads() {
 }
 async function overview() {
   const s = status
-  const total = s.source + s.latest
   const hero =
     '<section class="hero"><div class="copy"><div class="eyebrow">当前作品</div><h1>' +
     e(book) +
@@ -709,10 +717,10 @@ async function overview() {
     ' 章　·　' +
     fmt(s.characters) +
     ' 字符</p>' +
-    wrap(jump('auto', '自动创作', 'primary', 'pen') + jump('canon', '全书动态记忆', '', 'nodes')) +
+    wrap(jump('auto', '自动创作', 'primary', 'pen') + (s.source||s.latest ? btn('原文阅读',()=>directory(!!s.source),'','book'):'') + jump('canon', '全书动态记忆', 'bare', 'nodes')) +
     '</div></section>'
   const tiles = [
-    ['已提取记忆', s.extracted, '章', 'scroll', 'timeline'],
+    ['已提取记忆', s.extract_ready??s.extracted, '章', 'scroll', 'timeline'],
     ['人物档案', graph.nodes.length, '人', 'people', 'graph'],
     ['待回收伏笔', openThreads().length, '条', 'thread', 'threads'],
     ['原文段落', s.paragraphs, '段', 'db', 'library'],
@@ -744,9 +752,7 @@ async function overview() {
         box(
           '写作入口',
           wrap(
-            jump('study', '拆解原著', 'small', 'book') +
-              jump('auto', '开书或续写', 'small', 'pen') +
-              jump('canon', '核对剧情', 'small', 'review'),
+            jump('study', '拆解原著', 'small', 'book') + jump('library','管理原著与索引','small','db') + jump('review', '记忆校订', 'small', 'review'),
           ),
           '',
           'pen',
@@ -846,7 +852,6 @@ async function preview() {
   )
 }
 function jobsHtml(jobs) {
-  const labels = jobNames
   const control = (j, action, label, renew = false) =>
     btn(
       label,
@@ -874,7 +879,7 @@ function jobsHtml(jobs) {
         row(
           split(
             wrap(
-              '<b>' + labels[j.kind] + '</b>' + chip(states[j.status], j.status === 'failed' ? 'bad' : ''),
+              '<b>' + e(taskName(j)) + '</b>' + chip(states[j.status], j.status === 'failed' ? 'bad' : ''),
             ),
             hint(fmt(j.done) + ' / ' + fmt(j.total)),
           ) +
@@ -936,7 +941,7 @@ function modelOptions(){
  return {parallel,pack}
 }
 function resumeAnalysis(j){
- modal('恢复'+jobNames[j.kind],stack(modelControls(j.params||{},j.kind==='refine')+note('跳过已完成的章节，优先复用已保存的结果，未完成部分按模型计费。')+btn('继续处理',async()=>{
+ modal('恢复'+taskName(j),stack(modelControls(j.params||{},j.kind==='refine')+note('跳过已完成的章节，优先复用已保存的结果，未完成部分按模型计费。')+btn('继续处理',async()=>{
   const fact=modelOptions()
   await ask('resume',{job:j.id,confirm:true,fact})
   dialog.close();await refresh('任务已恢复')
@@ -944,11 +949,11 @@ function resumeAnalysis(j){
 }
 async function extract() {
   const before=book
-  const latest=await ask('status')
+  const [latest,routing]=await Promise.all([ask('status'),ask('models')])
   if (before!==book) return
   const pending=latest.pending_extract || status.pending_extract
   const initial=pending ? (pending.source ? 'source' : 'new') : (status.source ? 'source' : 'new')
-  if(pending && !pending.source && !pending.new) return toast('当前原著和续作均已提取完毕')
+  if(pending && !pending.source && !pending.new) return toast('当前原著和续作的正文均已提取完毕'+(latest.preface?'，卷首未计入':''))
   const setRange=(all=false)=>{
     const scope=input('origin')
     const gap=pending?.[scope]
@@ -981,7 +986,7 @@ async function extract() {
         'bare',
       ) +
       modelControls()+
-      err('所选正文会发送到当前提取模型。已完成章节会跳过，超长章节将拆分为多次付费请求。') +
+      err('所选正文会发送给记忆提取模型 '+(routing.selected.EXTRACT||'（未配置）')+'。已完成章节会跳过，超长章节将拆分为多次付费请求。') +
       btn(
         '确认提取并计费',
         async () => {
@@ -1022,7 +1027,6 @@ async function library() {
   const s = status,
     style = await ask('style')
   return (
-    studioUI.dashboard() +
     grid(
       stack(
         box(
@@ -1049,7 +1053,8 @@ async function library() {
           box(
             '自动记忆提取',
             stack(
-              title(fmt(s.extracted) + ' / ' + fmt(s.source + s.latest) + ' 章') +
+              title(fmt(s.extract_ready??s.extracted) + ' / ' + fmt(s.extract_total??s.source+s.latest) + ' 章') +
+                (s.preface?hint('正文统计，另有 '+s.preface+' 篇卷首不参与提取。'):'') +
                 hint('逐章提取人物、事件、关系、状态与伏笔。找不到原文证据的条目会进入复核列表。') +
                 wrap(
                   btn('选择提取范围', extract, 'primary') +
@@ -1074,37 +1079,9 @@ async function library() {
       ) +
         stack(
           box(
-            '章节阅读',
-            stack(
-              grid(
-                select('来源', 'part', sourceOpts.slice(1), s.source ? 'source' : 'new') +
-                  field('章号', 'chapter', 1, numberAttrs),
-              ) +
-                wrap(
-                  btn(
-                    '打开原文',
-                    () =>
-                      reader({
-                        chapter:
-                          input('part', app) === 'source'
-                            ? studioUI.ordinal(num('chapter', app))
-                            : num('chapter', app),
-                        origin: input('part', app) === 'source',
-                      }),
-                    'primary',
-                    'book',
-                  ) +
-                    (s.source ? ref({ origin: true, chapter: s.source }) : '') +
-                    (s.latest ? ref({ origin: false, chapter: s.latest }) : ''),
-                ),
-            ),
-            hint(s.source - studioUI.offset() + ' 章原著 · ' + s.latest + ' 章续作'),
-            'scroll',
-          ) +
-            box(
               '后台任务',
               '<div id="jobs">' + jobsHtml(s.jobs) + '</div>',
-              ib('更新任务', 'refresh', () => refresh()),
+              wrap(jump('ops','管理任务','bare small','arrow')+ib('更新任务', 'refresh', () => refresh())),
               'time',
             ),
         ),
@@ -1133,7 +1110,32 @@ function mark(str, q) {
         .join('<mark>' + e(q) + '</mark>')
     : e(str)
 }
+async function directory(origin,chapter=1,back=null,query='') {
+  const size=24, owner=book
+  const immersive=dialog.open&&dialog.classList.contains('immersive')
+  const offset=Math.floor((chapter-1)/size)*size
+  const d=await ask('canvas',{kind:'directory',origin,limit:size,offset,query})
+  if(book!==owner)return
+  const go=n=>reader({origin,chapter:n})
+  const find=()=>{ui.insights.remember('toc-q');return directory(origin,1,back,input('toc-q'))}
+  const list=d.items.map(x=>btn(x.title,()=>go(x.n),'bare small'+(back&&back.chapter===x.n&&back.origin===origin?' current':''))).join('')
+  modal('原文阅读 · 目录',stack(
+    wrap((status.source?btn('原著',()=>directory(true,1,back),origin?'primary small':'small'):'')+
+         (status.latest?btn('续作',()=>directory(false,1,back),origin?'small':'primary small'):'')+
+         (back?btn('返回本章',()=>reader(back),'bare small'):'')+chip(d.total+' 篇'))+
+    grid(wrap(field('原书章号','toc-n',Math.max(1,chapter-(origin?studioUI.offset():0)),numberAttrs)+
+      btn('按章跳转',()=>{const n=num('toc-n')
+        if (!Number.isInteger(n)||n<1||n>(origin?status.source-studioUI.offset():status.latest))throw Error('请检查章号')
+        return go(origin?studioUI.ordinal(n):n)},'small'))+
+      wrap(field('查找章名','toc-q',query,'maxlength="80"')+btn('查找',find,'small')))+
+    (list?'<div class="toc-list">'+list+'</div>':hint('没有匹配的章节'))+
+    (d.total>size?pageJump(1+offset/size,Math.ceil(d.total/size),p=>directory(origin,1+(p-1)*size,back,query)):'')
+  ),true)
+  dialog.classList.toggle('immersive',immersive)
+  $('[name=toc-q]',dialog).onkeydown=ev=>{if(ev.key==='Enter'&&!ev.isComposing)use(find)}
+}
 async function reader(r) {
+  const immersive=dialog.open&&dialog.classList.contains('immersive')
   const c = await ask('chapter', { origin: r.origin, chapter: r.chapter }),
     max = c.origin ? status.source : status.latest
   const find = r.quote || r.match
@@ -1142,7 +1144,11 @@ async function reader(r) {
       (c.chapter < max
         ? btn('下一章', () => reader({ ...c, chapter: c.chapter + 1 }), 'small', 'arrow')
         : '') +
-      btn('沉浸阅读', () => dialog.classList.toggle('immersive'), 'small', 'book') +
+      btn('目录',()=>directory(c.origin,c.chapter,{chapter:c.chapter,origin:c.origin}),'small','scroll')+
+      btn(immersive?'退出沉浸':'沉浸阅读', () => {
+        const active=dialog.classList.toggle('immersive')
+        dialog.querySelectorAll('.focus-reading').forEach(el=>el.lastChild.textContent=active?'退出沉浸':'沉浸阅读')
+      }, 'small focus-reading', 'book') +
       btn('收藏本章', () => space.annotate(c, 0), 'small', 'thread') +
       btn(
         '新增记忆',
@@ -1204,6 +1210,7 @@ async function reader(r) {
       buttons,
     true,
   )
+  dialog.classList.toggle('immersive',immersive)
   const target = $('.found', dialog) || $('mark', dialog)
   if (target) target.scrollIntoView({ block: 'center' })
 }
@@ -1247,8 +1254,10 @@ async function doSearch() {
   const hits = $('#hits'),
     query = input('q', app)
   if (!query) throw Error('请输入检索词')
+  ui.insights.remember('q',query)
   keyword = query
   const stamp = String(++serial)
+  ui.release(hits)
   hits.dataset.idSearch = stamp
   hits.innerHTML = '<div class="loading">检索中…</div>'
   const args = {
@@ -1520,6 +1529,7 @@ async function timeline() {
             () => {
               timelineFilter = input('kind', app)
               focusName = input('term', app)
+              ui.insights.remember('term',focusName)
               return go(0)
             },
             'primary',
@@ -1576,23 +1586,31 @@ function threads() {
           'thread',
         ),
       )
-      .join('') || empty('尚无此类伏笔', '可在章节阅读时补录伏笔、发展与回收。'))
+      .join('') || empty('尚无此类伏笔', '可在原文阅读时补录伏笔、发展与回收。'))
   )
 }
+let reviewKind='pending',reviewOffset=0
 async function review() {
-  const d = await ask('review_queue')
+  const limit=12, kind=reviewKind
+  const move=(k,p=1)=>{reviewKind=k;reviewOffset=(p-1)*limit;return navigate('review',true)}
+  const d = await ask('review_queue',{kind,offset:reviewOffset,limit})
+  const count=d.counts?.[kind]??d.items.length
+  if(reviewOffset>0&&!d.items.length){reviewOffset=0;return review()}
+  const ignored=kind==='dismissed'
   return (
     note('仅有原文证据的记忆才会参与续写。可在章节中查看修订记录或撤销最近一次人工修改。') +
     box(
       '身份与线索',
       graph.ambiguous.map((a) => err(a.name + ' 可能是 ' + a.candidates.join('、'))).join('') +
-        (graph.flags.map((x) => row(err(x.reason) + fact(x.fact))).join('') || hint('暂无待辨认的记忆。')),
-      chip(graph.flags.length + ' 条'),
+        (graph.flags.map((x) => row(err(x.reason) + fact(x.fact))).join('') || hint(graph.identity_pending?'另有身份候选需要核实，请查看消歧证据。':'暂无待辨认的记忆。')),
+      wrap(chip('待消歧 '+(graph.identity_pending||0)+' 对')+btn('人物与实体消歧',()=>ui.insights.identities(),'small','people')),
       'people',
     ) +
     box(
-      '待复核引文',
-      d.items
+      ignored?'已忽略引文':'待复核引文',
+      wrap(btn('待复核 '+(d.counts?.pending||0),()=>move('pending'),ignored?'small':'primary small')+
+        btn('已忽略 '+(d.counts?.dismissed||0),()=>move('dismissed'),ignored?'primary small':'small'))+
+      (d.items
         .map((r) => {
           const value = { ...r.fact, origin: r.origin, chapter: r.chapter, proposal: r.id }
           return row(
@@ -1603,7 +1621,10 @@ async function review() {
               e(r.fact.quote) +
               '</blockquote>' +
               wrap(
-                btn('核对并修改', () => edit(value), 'small') +
+                ignored ? btn('恢复到待复核',async()=>{
+                  await ask('edit',{origin:r.origin,chapter:r.chapter,op:'restore',proposal:r.id})
+                  await refresh('已恢复，可在待复核页找到')
+                },'small') : btn('核对并修改', () => edit(value), 'small') +
                   btn(
                     '忽略此条',
                     async () => {
@@ -1620,8 +1641,9 @@ async function review() {
               ),
           )
         })
-        .join('') || hint('暂无不符合引用要求的条目。'),
-      chip(d.items.length + ' 条'),
+        .join('') || hint(ignored?'暂无已忽略引文。':'暂无待复核引文。'))+
+        (count>limit?pageJump(1+reviewOffset/limit,Math.ceil(count/limit),p=>move(kind,p)):''),
+      chip(count+' 条'),
       'review',
     )
   )

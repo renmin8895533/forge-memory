@@ -51,7 +51,8 @@ def restore(manifest, projects, dsn):
         saved = set(data["tables"])
         # The 1.4 container format predates projections and per-chapter checkpoints.
         additions = {"fm_canon", "fm_projection", "fm_ruling", "fm_risk", "fm_unit"}
-        if saved not in (tables,tables-{"fm_passage"},tables-additions-{"fm_passage"}):
+        old=tables-{"fm_identity_log","fm_identity_passage","fm_quality","fm_skill_version","fm_style_profile","fm_skill_audit"}
+        if saved not in (tables,old,old-{"fm_passage"},old-additions-{"fm_passage"}):
             raise ValueError("snapshot and schema do not match")
         tables = saved
         edges = db.execute("""select c.relname,p.relname from pg_constraint k

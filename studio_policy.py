@@ -69,9 +69,10 @@ FIXED = (
     "author",
     "source",
     "style",
-    "original",
     "分卷",
     "outline",
+    "original",
+    "场景技法",
     "前文逐章摘录",
     "衔接原文",
     "甲乙原文",
@@ -284,7 +285,7 @@ def reminder_models(db, book, doc):
         done, total = 0, 0
     roles = {
         "extract": ("EXTRACT",),
-        "refine": ("EXTRACT",),
+        "refine": ("REFINE",),
         "audition": ("CANDIDATES",),
         "serial": ("PLAN", "WRITE", "EXTRACT", "REVIEW"),
         "reconcile": ("EXTRACT",),
@@ -341,6 +342,8 @@ def reminder_models(db, book, doc):
                 "exam": ("CANDIDATES",),
                 "judge": ("READER",),
                 "paragraph": ("REVISE",),
+                "exercise": ("WRITE","REVIEW","CHIEF"),
+                "evolution": ("WRITE","REVIEW","CHIEF"),
                 "auto": novel.STEPS["fine"],
                 "draft": novel.STEPS.get(str(p.get("mode")), ()),
             }.get(str(kind), ())

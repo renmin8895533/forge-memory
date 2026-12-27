@@ -184,6 +184,10 @@ class NetworkTests(unittest.TestCase):
         self.assertEqual(len(items), 1)
         self.post("edit", origin=True, proposal=items[0]["id"], op="dismiss")
         self.assertFalse(self.post("review_queue")["items"])
+        ignored=self.post("review_queue",kind="dismissed")
+        self.assertEqual(ignored["counts"]["dismissed"],1)
+        self.post("edit",origin=True,proposal=ignored["items"][0]["id"],op="restore")
+        self.assertEqual(self.post("review_queue")["items"][0]["id"],items[0]["id"])
 
     def test_graph_no_spoilers_and_manual_correction(self):
         self.save("第一章\n阿林进城。\n第二章\n阿林离城。")

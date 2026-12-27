@@ -106,6 +106,9 @@ def save(db, key, n, expected, value):
         "INSERT INTO fm_leaf(lane,n,rev,data) VALUES(%s,%s,%s,%s)", (key, n, expected + 1, Jsonb(value))
     )
     passages.index(db,key,n,expected+1,value)
+    if current.get("job") and value.get("text")!=current.get("text"):
+        db.execute("""update fm_quality set data=data||jsonb_build_object('superseded',%s::int)
+          where job=%s and n=%s and not(data ? 'superseded')""",(expected+1,current["job"],n))
     return dict(rev=expected + 1)
 
 
@@ -300,6 +303,7 @@ def exams(db, book, key):
 
 def prepare(db, book, p):
     kind = p["task"]
+    if kind=="exercise":return 4
     n = p["n"]
     if kind == "auto":return p["count"]
     if kind == "exam":
@@ -362,6 +366,9 @@ def prefix(db, book, n):
 
 
 def execute(db, book, job, p, progress):
+    if p.get("task")=="exercise":
+        import evolution
+        return evolution.exercise(db,book,job,p,progress)
     key = p["key"]
     n = p["n"]
     kind = p["task"]

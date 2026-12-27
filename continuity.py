@@ -114,7 +114,7 @@ def card(db, book):
         ],
         open=len(threads),
         recent=graph["recent"][-8:],
-        unknown=status["source"] + status["latest"] - status["extracted"],
+        unknown=status["extract_total"] - status["extract_ready"],
         conflicts=len(graph["flags"]),
         review_axes=AXES,
     )

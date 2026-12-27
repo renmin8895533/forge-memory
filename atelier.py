@@ -87,12 +87,15 @@ def detail(raw, paras):
     return data
 
 
-def todo(db, book, start, end):
+def todo(db,book,start,end,reread=False,job=''):
     return db.execute(
         """SELECT c.id,c.n,length(body) FROM fm_chapter c
         LEFT JOIN fm_close_read r ON r.chapter=c.id WHERE c.book=%s AND c.origin AND c.n BETWEEN %s AND %s
-        AND r.chapter IS NULL ORDER BY c.n""",
-        (book, start, end),
+        AND not exists(select from fm_outline o where o.chapter=c.id and o.preface)
+        AND (%s or r.chapter is null)
+        AND not exists(select from fm_step s where s.job=%s and s.n=c.n and s.stage='read-saved')
+        ORDER BY c.n""",
+        (book,start,end,reread,job),
     ).fetchall()
 
 
@@ -100,9 +103,9 @@ def refine(db, book, start, end, progress):
     for i, (cid, n, _) in enumerate(todo(db, book, start, end), 1):
         paras = dict(excerpt(db, book, n))
         db.commit()
-        output = models.chat("EXTRACT", CLOSE, {"paragraphs": paras})
+        output = models.chat("REFINE", CLOSE, {"paragraphs": paras})
         result = detail(output, paras)
-        result["model"] = models.selected()["EXTRACT"]
+        result["model"] = models.selected().get("REFINE") or models.selected()["EXTRACT"]
         db.execute(
             "INSERT INTO fm_close_read(chapter,data) VALUES(%s,%s) ON CONFLICT DO NOTHING",
             (cid, Jsonb(result)),

@@ -35,14 +35,14 @@ def settings(fact):
     return dict(parallel=x, pack=b)
 
 
-def todo(db, book, kind, p):
+def todo(db, book, kind, p, job=''):
     if kind == "refine":
         return [
-            (cid, n, True) for cid, n, _ in atelier.todo(db, book, p["start"], p["end"])
+            (cid, n, True) for cid, n, _ in atelier.todo(db,book,p["start"],p["end"],p.get("reread",False),job)
         ]
     return db.execute(
         """select id,n,origin from fm_chapter where book=%s and origin=coalesce(%s::boolean,origin)
- and n between %s and %s and facts is null order by origin desc,n""",
+ and n between %s and %s and facts is null and not exists(select from fm_outline o where o.chapter=fm_chapter.id and o.preface) order by origin desc,n""",
         (book, p.get("origin"), p["start"], p.get("end") or 2147483647),
     ).fetchall()
 
@@ -118,7 +118,7 @@ def isolate(kind, group, answer):
     return [independent(kind, group, lookup, u) for u in group]
 
 
-def save_units(job, group, checked):
+def save_units(job, group, checked, role="EXTRACT"):
     with pg.connect() as db:
         for u, data in zip(group, checked):
             db.execute(
@@ -129,21 +129,22 @@ def save_units(job, group, checked):
                     u["cid"],
                     u["part"],
                     u["sig"],
-                    Jsonb(dict(model=models.selected()["EXTRACT"], data=data)),
+                    Jsonb(dict(model=models.selected().get(role) or models.selected()["EXTRACT"],data=data)),
                 ),
             )
 
 
 def issue(job, kind, group):
+    role="REFINE" if kind=="refine" else "EXTRACT"
     ins = story.PROMPT if kind == "extract" else atelier.CLOSE
     roster.CHAPTER.set(group[0]["n"])
     if len(group) == 1:
-        answer = models.chat("EXTRACT", ins, group[0]["payload"])
-        return save_units(job, group, [check(kind, group[0], answer)])
+        answer = models.chat(role, ins, group[0]["payload"])
+        return save_units(job,group,[check(kind,group[0],answer)],role)
     retry = []
     try:
         answer = models.chat(
-            "EXTRACT",
+            role,
             ins + BATCH,
             {"chapters": [dict(n=u["n"], **u["payload"]) for u in group]},
         )
@@ -165,7 +166,7 @@ def issue(job, kind, group):
                 ok.append(u)
                 checked.append(result)
         if ok:
-            save_units(job, ok, checked)
+            save_units(job,ok,checked,role)
     for u, reason in retry:
         with pg.connect() as db:
             updated = db.execute(
@@ -243,10 +244,15 @@ def commit(db, book, job, kind, items):
         results.append(row[0])
     if kind == "refine":
         data = results[0]
-        db.execute(
-            "insert into fm_close_read(chapter,data) values(%s,%s) on conflict do nothing",
-            (cid, Jsonb(dict(data["data"], model=data["model"]))),
-        )
+        # Keep the old result until its replacement is validated and committed.
+        prev=db.execute("select data,created from fm_close_read where chapter=%s for update",(cid,)).fetchone()
+        if prev and not db.execute("select 1 from fm_job where id=%s and params->>'reread'='true'",(job,)).fetchone():
+            return
+        marker=db.execute("insert into fm_step values(%s,%s,'read-saved',%s) on conflict do nothing returning n",
+            (job,n,Jsonb(dict(previous=prev[0] if prev else None,created=prev[1].isoformat() if prev else None)))).fetchone()
+        if marker:
+            db.execute("""insert into fm_close_read(chapter,data) values(%s,%s)
+               on conflict(chapter) do update set data=excluded.data,created=now()""",(cid,Jsonb(dict(data["data"],model=data["model"]))))
     else:
         before = story._snapshot(db, book, origin, n)
         pending = [
@@ -313,7 +319,7 @@ def run(db, book, job, kind, params, progress):
     if not locked:
         raise ValueError("本书有另一个任务正在提取")
     try:
-        scope = todo(db, book, kind, params)
+        scope = todo(db,book,kind,params,job)
         count = 0
         with ThreadPoolExecutor(max_workers=width) as pool:
             for i in range(0, len(scope), width * pack):

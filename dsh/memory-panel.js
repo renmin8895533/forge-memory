@@ -495,7 +495,7 @@ function FmLibrary(p) {
   const slots = [
     ['原著', s.source, '章'],
     ['续作', s.latest, '章'],
-    ['已提取', s.extracted, '章'],
+    ['已提取', s.extract_ready ?? s.extracted, '章'],
     ['人物', g?.nodes?.length, '人'],
   ]
   const openThreads = (g?.threads || []).filter((t) => !t.resolution)
@@ -585,8 +585,8 @@ function FmLibrary(p) {
                 ' / ' +
                 fmNum(s.outline.total) +
                 ' 篇　模型精读 ' +
-                fmNum(s.outline.refined) +
-                ' 篇',
+                fmNum(s.refined_body ?? s.outline.refined) +
+                (s.refined_body == null ? ' 篇' : ' / ' + fmNum(s.source - (s.preface || 0)) + ' 章正文'),
             ),
           s.outline && h(FmTrack, { value: s.outline.ready, total: s.outline.total }),
           fmD(
@@ -1263,18 +1263,30 @@ function FmTimeline(p) {
 
 function FmReview(p) {
   const [items, setItems] = useState(null)
+  const [ignored,setIgnored]=useState(false)
+  const [offset,setOffset]=useState(0)
+  const [total,setTotal]=useState(0)
   useEffect(() => {
-    p.ask('review_queue')
-      .then((r) => setItems(r.items))
-      .catch((e) => p.setError(e.message))
-  }, [p.version])
-  const flags = p.graph?.flags || []
+    let current=true
+    const kind=ignored?'dismissed':'pending'
+    p.ask('review_queue',{kind,offset,limit:20})
+      .then(r=>{
+        if(!current)return
+        if(!r.items.length&&offset){setOffset(Math.max(0,offset-20));return}
+        setItems(r.items)
+        setTotal(r.counts?.[kind]??r.items.length)
+      }).catch(e=>{if(current)p.setError(e.message)})
+    return ()=>{current=false}
+  }, [p.version,ignored,offset])
+  const flags = ignored?[]:(p.graph?.flags || [])
   return h(
     Fragment,
     null,
     fmTitle(
-      '待复核',
-      fmBtn('时间线', () => p.switchTab('time'), 'text', 'time'),
+      ignored?'已忽略':'待复核',
+      fmD('fm-row wrap',
+        fmBtn(ignored?'返回待复核':'已忽略',()=>{setItems(null);setTotal(0);setOffset(0);setIgnored(!ignored)},'text'),
+        fmBtn('时间线', () => p.switchTab('time'), 'text', 'time')),
     ),
     h('p', { className: 'fm-meta' }, '缺少证据的候选不会加入正式记忆。直接核对原章，再补充引文或纠正名称。'),
     flags.map(({ fact, reason }) =>
@@ -1296,17 +1308,17 @@ function FmReview(p) {
         fmD(
           'fm-row wrap',
           fmBtn(fmChapter(r), () => p.inspect(r), 'text', 'book'),
-          fmBtn(
+          !ignored && fmBtn(
             '修正并采纳',
             () => p.edit({ ...r.fact, origin: r.origin, chapter: r.chapter, proposal: r.id }),
             'small',
             'pen',
           ),
           fmBtn(
-            '忽略',
+            ignored?'恢复到待复核':'忽略',
             () =>
               p.run('更新复核记录', async () => {
-                await p.ask('edit', { op: 'dismiss', origin: r.origin, chapter: r.chapter, proposal: r.id })
+                await p.ask('edit', { op: ignored?'restore':'dismiss', origin: r.origin, chapter: r.chapter, proposal: r.id })
                 await p.reload()
               }),
             'text',
@@ -1314,9 +1326,13 @@ function FmReview(p) {
         ),
       ),
     ),
+    total>20&&fmD('fm-row wrap',
+      fmBtn('上一页',()=>setOffset(offset-20),'small',null,{disabled:offset===0}),
+      fmTxt('fm-meta',String(offset/20+1)+' / '+Math.ceil(total/20)),
+      fmBtn('下一页',()=>setOffset(offset+20),'small',null,{disabled:offset+20>=total})),
     items &&
       items.length + flags.length === 0 &&
-      fmEmpty('没有待复核的条目', '仍可在时间线中查证或校订每一条记忆。'),
+      fmEmpty(ignored?'没有已忽略条目':'没有待复核的条目', '仍可在时间线中查证或校订每一条记忆。'),
   )
 }
 
@@ -1649,7 +1665,7 @@ function FmModels({ ask, run, setError, setMessage, switchTab, busy }) {
     [routes, setRoutes] = useState(null),
     [confirm, setConfirm] = useState('')
   const [test, setTest] = useState({})
-  const roles = { EXTRACT: '记忆提取', PLAN: '剧情规划', WRITE: '正文续写', REVIEW: '逐章审稿' }
+  const roles = { EXTRACT: '记忆提取', REFINE: '模型精读', PLAN: '剧情规划', WRITE: '正文续写', REVIEW: '逐章审稿' }
   const update = (d) => {
     setData(d)
     setRoutes(d.selected)
@@ -1720,7 +1736,7 @@ function FmModels({ ask, run, setError, setMessage, switchTab, busy }) {
             setRoutes({ ...routes, [role]: v })
             setConfirm('')
           },
-          [['', role === 'EXTRACT' ? '关闭自动提取' : '未启用'], ...data.options[role]],
+          [['', role === 'EXTRACT' ? '关闭自动提取' : role === 'REFINE' ? '跟随记忆提取' : '未启用'], ...(data.options[role] || [])],
           { 'aria-label': roles[role] },
         ),
         fmD(

@@ -1,0 +1,601 @@
+// Per-book authoring evidence, version history and local search preferences.
+export function insights(ui) {
+  const {
+    app,
+    dialog,
+    book,
+    ask,
+    e,
+    fmt,
+    btn,
+    chip,
+    wrap,
+    split,
+    grid,
+    row,
+    stack,
+    field,
+    select,
+    area,
+    note,
+    hint,
+    err,
+    modal,
+    input,
+    num,
+    toast,
+    confirmBox,
+    navigate,
+    reader,
+    pageJump,
+  } = ui
+  const canvas = (kind, args) => ask('canvas', { kind, ...args })
+  const write = (kind, fact, key = '') => ask('notebook', { kind, fact, key })
+  const list = (xs, fn, empty = '') => (xs?.length ? xs.map(fn).join('') : empty ? hint(empty) : '')
+  const fold = (name, html, open = false) =>
+    '<details class="fold"' +
+    (open ? ' open' : '') +
+    '><summary>' +
+    e(name) +
+    '</summary>' +
+    html +
+    '</details>'
+  const stats = (values, suffix = '') =>
+    wrap(
+      Object.entries(values || {})
+        .map(([k, v]) => chip(k + ' ' + (v == null ? '—' : v + suffix)))
+        .join(''),
+    )
+  const pages = (n, offset, size, move) =>
+    n > size ? pageJump(1 + offset / size, Math.ceil(n / size), (p) => move((p - 1) * size)) : ''
+  const get = (name) => input(name, dialog)
+  const names = new Set([
+    'q',
+    'term',
+    'find-outline',
+    'match',
+    'canon-q',
+    'entity-q',
+    'skill-q',
+    'toc-q',
+    'person-q',
+  ])
+  const storage = (name) => 'forge:recent:' + encodeURIComponent(book()) + ':' + name
+  const recent = (name) => {
+    try {
+      const v = JSON.parse(localStorage.getItem(storage(name)) || '[]')
+      return Array.isArray(v) ? v.filter((s) => typeof s === 'string' && s.length <= 240).slice(0, 10) : []
+    } catch {
+      return []
+    }
+  }
+  function replace(name, items) {
+    try {
+      if (items.length) localStorage.setItem(storage(name), JSON.stringify(items))
+      else localStorage.removeItem(storage(name))
+    } catch {
+      return false
+    }
+    return true
+  }
+  function remember(name, value) {
+    if (!names.has(name)) return
+    const v = (value ?? input(name, dialog.open ? dialog : app)).trim()
+    if (v && v.length <= 240) replace(name, [v, ...recent(name).filter((k) => k !== v)].slice(0, 10))
+  }
+  function history(name) {
+    if (!names.has(name)) return ''
+    const show = (host) => {
+      const refresh = () => {
+        const items = recent(name)
+        ui.release(host)
+        host.innerHTML =
+          list(
+            items,
+            (s) =>
+              split(
+                btn(
+                  s,
+                  () => {
+                    const node = host.closest('.recent-field').querySelector('input')
+                    node.value = s
+                    node.dispatchEvent(new Event('input', { bubbles: true }))
+                    host.hidden = true
+                    host.previousElementSibling.setAttribute('aria-expanded', 'false')
+                    node.focus()
+                  },
+                  'bare small',
+                ),
+                btn(
+                  '删除',
+                  () => {
+                    replace(
+                      name,
+                      items.filter((k) => k !== s),
+                    )
+                    refresh()
+                  },
+                  'bare small danger',
+                ),
+              ),
+            '尚无最近搜索',
+          ) +
+          (items.length
+            ? btn(
+                '清空本栏记录',
+                () => {
+                  replace(name, [])
+                  refresh()
+                },
+                'bare small danger',
+              )
+            : '') +
+          hint('仅保留本机本书最近十次短查询')
+      }
+      refresh()
+    }
+    return (
+      '<span class="recent">' +
+      btn(
+        '最近搜索',
+        (el) => {
+          const host = el.nextElementSibling
+          host.hidden = !host.hidden
+          el.setAttribute('aria-expanded', String(!host.hidden))
+          if (!host.hidden) show(host)
+        },
+        'bare small',
+      ).replace('<button ', '<button aria-expanded="false" ') +
+      '<span hidden class="recent-items"></span></span>'
+    )
+  }
+  const types = ['人物', '地点', '势力', '物品', '能力', '事件', '世界观']
+  async function identities(tab = 'pending', query = '', offset = 0, key = '') {
+    const size = 8,
+      owner = book()
+    const data = await canvas('entity', { mode: tab, query, offset, limit: size, key })
+    if (owner !== book()) return
+    const go = (p = 0) => identities(tab, query, p, key)
+    const rerun = () => go(offset)
+    const search = () => {
+      remember('entity-q')
+      return identities(tab, get('entity-q'), 0, key)
+    }
+    const names = {
+      pending: '待消歧 ' + data.pending,
+      all: '全部候选',
+      profiles: '实体档案',
+      audit: '裁定与撤销',
+      history: '自动记录',
+    }
+    const tabs = wrap(
+      list(Object.entries(names), ([k, title]) =>
+        btn(title, () => identities(k, query, 0, key), k === tab ? 'primary small' : 'small'),
+      ),
+    )
+    const total =
+      { profiles: data.count, audit: data.audit_count, history: data.history_count }[tab] ?? data.total
+    const controls = wrap(
+      field('查找称谓、证据或实体编号', 'entity-q', query, 'maxlength="80"') +
+        btn('查询', search, 'small') +
+        btn('重置', () => identities(tab, '', 0, key), 'bare small'),
+    )
+    const evidence = (xs) =>
+      list(xs, (x) =>
+        row(
+          (!x.lane && x.pos
+            ? btn(
+                ui.studioUI.label(x.n) + ' · 第 ' + x.pos + ' 段',
+                () => reader({ origin: true, chapter: x.n, paragraph: x.pos, quote: x.quote }),
+                'bare small',
+              )
+            : chip('第 ' + x.n + ' 章 · ' + (x.pos || '待核'))) +
+            '<blockquote>' +
+            e(x.quote) +
+            '</blockquote>',
+        ),
+      )
+    const act = (op, x = {}) => {
+      const undo = op === 'undo',
+        assign = op === 'assign'
+      const action = { merge: '确认同一实体', split: '分开并锁定', assign: '按章改派称谓', undo: '撤销裁定' }[
+        op
+      ]
+      modal(
+        action,
+        stack(
+          note(
+            undo
+              ? '保留裁定历史，恢复上一次有效判断。'
+              : assign
+                ? '将左侧称谓自指定章节起指向右侧实体，适合同名异人或称号易主。'
+                : '生效章之前的叙事不改变。只调整身份关联，保留原始提取结果及引文。',
+          ) +
+            (undo
+              ? hint(x.reason)
+              : select('实体类型', 'entity-type', types, x.type || '人物') +
+                grid(
+                  field(assign ? '原称谓' : '称谓甲', 'ename-a', x.left || '', 'maxlength="80"') +
+                    field(assign ? '新身份' : '称谓乙', 'ename-b', x.right || '', 'maxlength="80"'),
+                ) +
+                field(
+                  key ? '生效章 · 手稿' : '生效章 · 原书章号',
+                  'at',
+                  Math.max(1, (x.first || 1) - (key ? 0 : ui.studioUI.offset())),
+                  'type="number" min="1"',
+                )) +
+            area('判定依据', 'why', '', 360) +
+            wrap(
+              btn(
+                action,
+                async () => {
+                  if (book() !== owner) throw Error('作品已切换')
+                  const fact = { op, seq: data.seq, reason: get('why') }
+                  if (undo) fact.previous = x.seq
+                  else
+                    Object.assign(fact, {
+                      type: get('entity-type'),
+                      left: get('ename-a'),
+                      right: get('ename-b'),
+                      at: key ? num('at') : ui.studioUI.ordinal(num('at')),
+                    })
+                  const r = await write('entity', fact, key)
+                  await go(0)
+                  toast('已复核 ' + r.rechecked + ' 条记忆，风险 ' + r.warnings + ' 条')
+                },
+                'primary',
+              ) + btn('返回', rerun, 'bare'),
+            ),
+        ),
+      )
+    }
+    const display = (x) =>
+      row(
+        split(
+          '<b>' + e(x.left) + '　·　' + e(x.right) + '</b>',
+          chip(x.status + (x.locked ? ' · 锁定' : ''), x.status === '待核' ? 'warn' : ''),
+        ) +
+          hint([x.type, x.alias_type, '置信 ' + Math.round(100 * x.confidence) + '%', x.reason].join(' · ')) +
+          (x.against?.length ? err('反证或风险　' + x.against.map(v=>v.reason||v).join('、')) + evidence(x.against.filter(v=>v.quote)) : '') +
+          (x.support?.length ? fold('独立上下文',evidence(x.support)) : '') +
+          (x.shared?.length || x.features?.length
+            ? hint('共同关系和特征　' + [...x.shared, ...x.features].join('、'))
+            : '') +
+          fold(
+            '依据 · ' + x.evidence.length + ' 条',
+            evidence(x.evidence) || hint('证据不足，建议暂时分开'),
+          ) +
+          wrap(
+            btn('同一实体', () => act('merge', x), 'small') +
+              btn('分开', () => act('split', x), 'small') +
+              btn('分章改派', () => act('assign', x), 'bare small'),
+          ),
+      )
+    const profile = (x) =>
+      fold(
+        x.canonical_name + ' · ' + x.type + ' · ' + x.character_id,
+        hint('首次至最近出现　'+ui.studioUI.label(x.first_seen)+' — '+ui.studioUI.label(x.last_seen)) +
+          hint('别名　' + (x.aliases.join('、') || '暂无')) +
+          hint('关联　' + (x.relations.join('、') || '暂无')) +
+          (x.current_status ? note(x.current_status) : '') +
+          list(x.identity_history, (y) => hint(ui.studioUI.label(y.n)+'　'+y.change)) +
+          evidence(x.evidence_refs) +
+          btn(
+            '按章改派',
+            () => act('assign', { type: x.type, left: x.canonical_name, first: x.first_seen }),
+            'small',
+          ),
+      )
+    const grade = () => {
+      modal(
+        '全书人工标注评测',
+        stack(
+          note(
+            '使用本书全部可见章节。仅计算指标，不改动记忆，不调用模型。可导入 UTF-8 JSON 数组或粘贴，单次最多一万对。',
+          ) +
+            hint('每项包含 left、right 和布尔值 same。type 默认人物，拆分修复样本另设 repair 为 true。') +
+            '<label>载入标注文件<input type="file" accept=".json,application/json" name="gold-file"></label>' +
+            area('标注数组', 'cases', '', 1500000).replace(
+              '<textarea ',
+              '<textarea placeholder=\'[{"left":"甲","right":"乙","same":false}]\' ',
+            ) +
+            wrap(
+              btn(
+                '计算指标',
+                async () => {
+                  let cases
+                  try {
+                    cases = JSON.parse(get('cases'))
+                  } catch {
+                    throw Error('请提供有效的 JSON 数组')
+                  }
+                  const r = await canvas('entity', { fact: { cases }, key })
+                  const blob = () => {
+                    const url = URL.createObjectURL(
+                      new Blob([JSON.stringify(r, null, 2)], { type: 'application/json' }),
+                    )
+                    const a = document.createElement('a')
+                    a.href = url
+                    a.download = '身份消歧评测.json'
+                    a.click()
+                    setTimeout(() => URL.revokeObjectURL(url), 1000)
+                  }
+                  modal(
+                    '人工样本结果',
+                    stack(
+                      hint('仅代表本次标注样本，缺少分母的指标显示为 —') +
+                        stats(r.metrics) +
+                        stats(r.counts) +
+                        wrap(btn('导出逐对结果', blob, 'small') + btn('返回消歧', rerun, 'small')),
+                    ),
+                    true,
+                  )
+                },
+                'primary',
+              ) + btn('返回', rerun, 'bare'),
+            ),
+        ),
+        true,
+      )
+      dialog.querySelector('[name=gold-file]').onchange = async (ev) => {
+        const f = ev.target.files[0]
+        if (!f) return
+        if (f.size > 1500000) return toast('请将文件分批至 1.5 MB 以内', true)
+        dialog.querySelector('[name=cases]').value = await f.text()
+      }
+    }
+    const results =
+      tab === 'profiles'
+        ? list(data.profiles, profile)
+        : tab === 'audit'
+          ? list(data.audit, (x) =>
+              row(
+                hint('#' + x.seq + ' · ' + x.created.slice(0, 16)) +
+                  '<b>' +
+                  e(
+                    { merge: '关联', split: '分开', assign: '改派', undo: '撤销' }[x.op] +
+                      ' ' +
+                      (x.left || '#' + x.previous) +
+                      ' ' +
+                      (x.right || ''),
+                  ) +
+                  '</b>' +
+                  hint(x.reason) +
+                  (x.active && x.lane === key ? btn('撤销裁定', () => act('undo', x), 'small') : ''),
+              ),
+            )
+          : tab === 'history'
+            ? list(data.history, ([id, x, dt]) =>
+                fold(
+                  '#' + id + ' · ' + x.left + ' / ' + x.right + ' · ' + x.status,
+                  hint(dt.slice(0, 16) + ' · ' + x.reason) + evidence(x.evidence),
+                ),
+              )
+            : list(data.decisions, display)
+    modal(
+      key?'手稿与前文 · 实体消歧':'人物与实体消歧',
+      stack(
+        tabs +
+          (!['audit', 'history'].includes(tab) ? controls : '') +
+          wrap(
+            btn('手工关联', () => act('merge'), 'small') +
+              btn('指定不同身份', () => act('split'), 'small') +
+              btn('全书人工评测', grade, 'bare small'),
+          ) +
+          (results || hint('当前没有符合条件的记录。')) +
+          pages(total, offset, size, go),
+      ),
+      true,
+    )
+  }
+  async function growth(offset = 0, query = '') {
+    const size = 6,
+      owner = book()
+    const d = await canvas('evolution', { offset, limit: size, query })
+    if (book() !== owner) return
+    const rerun = () => growth(offset, query)
+    const update = async (fact) => {
+      if (book() !== owner) throw Error('书库已更换')
+      await write('evolution', fact)
+      await rerun()
+      toast('已更新本书的写作技能')
+    }
+    const settings = () => {
+      const check = (k, title) =>
+        '<label class="check"><input type="checkbox" name="' +
+        k +
+        '" ' +
+        (d.profile[k] ? 'checked' : '') +
+        '>' +
+        e(title) +
+        '</label>'
+      modal(
+        '风格与进化偏好',
+        stack(
+          area('本书风格 · 明确偏好与例外', 'skill-style', d.profile.style || '', 1600) +
+            hint('九项权重会按占比计算，取值 1 至 100。缺少可定位证据时不计该项。') +
+            grid(
+              list(d.dimensions, (k, i) =>
+                field(k, 'weight' + i, d.weights[i], 'type="number" min="1" max="100"'),
+              ),
+            ) +
+            check('autoTrain', '整本任务结束后自动验证一个新候选 · 额外消耗约 17 次模型调用') +
+            check('autoPublish', '通过独立盲评和跨场景回归后自动在本书启用') +
+            hint('默认只记录证据并生成候选，不额外启动练习。练习稿单独保存，不进入作品设定。') +
+            wrap(
+              btn(
+                '保存偏好',
+                () => {
+                  const fact = {
+                    op: 'profile',
+                    style: get('skill-style'),
+                    weights: d.dimensions.map((_, i) => num('weight' + i)),
+                  }
+                  for (const k of ['autoTrain', 'autoPublish'])
+                    fact[k] = dialog.querySelector('[name=' + k + ']').checked
+                  if (fact.autoTrain || fact.autoPublish)
+                    return confirmBox(
+                      '保存自动进化偏好',
+                      '将按勾选项自动执行。验证会调用本书写作和评审模型并产生费用，启用仅影响后续同类场景。',
+                      () => update(fact),
+                    )
+                  return update(fact)
+                },
+                'primary',
+              ) + btn('返回', rerun, 'bare'),
+            ),
+        ),
+        true,
+      )
+    }
+    const states = {
+      active: '使用中',
+      testing: '验证中',
+      ready: '通过验证',
+      candidate: '候选',
+      rejected: '未通过',
+      deprecated: '已替换',
+      rolled_back: '已回滚',
+      superseded: '已有新候选',
+    }
+    const version = (v) => {
+      const id = { skill_id: v.skill_id, version: v.version }
+      const run = () =>
+        confirmBox(
+          '启动隔离对照',
+          '先从案例提炼候选，再做两个目标练习和两个跨场景练习。每题写作两份并交换顺序独立盲审，约 17 次模型调用，失败重试另计。',
+          async () => {
+            if (book() !== owner) throw Error('书库已更换')
+            await ask('create_task', { kind: 'evolution', fact: { op: 'exercise', ...id }, confirm: true })
+            await navigate('ops')
+          },
+        )
+      const change = (op) =>
+        confirmBox(
+          op === 'publish' ? '启用候选' : '回滚版本',
+          '仅对本书后续同类场景生效，已有手稿会保留。',
+          () => update({ op, ...id }),
+        )
+      return fold(
+        v.name + ' · v' + v.version + ' · ' + (states[v.status] || v.status),
+        hint(v.change_log) + (v.root_cause ? hint('归因　'+v.root_cause) : '') +
+          note(v.instructions) +
+          hint(v.exclusions) +
+          (v.why ? hint(v.why) : '') +
+          list(v.tests, (t) =>
+            row(
+              hint(
+                (t.target ? '目标' : '跨场景') +
+                  ' · ' +
+                  t.task +
+                  ' · 变化 ' +
+                  Number(t.gain).toFixed(2) +
+                  (t.damage ? ' · 有副作用' : '') +
+                  (t.agreement ? '' : ' · 分歧'),
+              ),
+            ),
+          ) +
+          wrap(
+            v.status === 'candidate'
+              ? (v.trial ? hint('等待新的独立样本') : btn('隔离练习与盲评', run, 'small'))
+              : v.status === 'active'
+                ? btn('回滚', () => change('rollback'), 'small danger')
+                : v.status === 'ready'
+                  ? btn('在本书启用', () => change('publish'), 'small primary')
+                  : '',
+          ),
+      )
+    }
+    const chapter = (x) =>
+      fold(
+        '第 ' + x.n + ' 章 · ' + x.scene + ' · ' + (x.total ?? '待核') + ' / 10 · 第 ' + x.revision + ' 稿',
+        hint('任务 ' + x.job + ' · 卷 ' + x.volume + ' · 已核对 ' + x.examples.length + '/9 项') +
+          list(x.skills, (s) => hint(s.layer + ' · ' + s.name + ' v' + s.version + '　' + s.reason)) +
+          list(
+            x.examples,
+            (y) =>
+              row(
+                split(
+                  '<b>' + e(y.dimension + ' · ' + y.score) + '</b>',
+                  chip(y.kind + ' · 第 ' + y.pos + ' 段'),
+                ) +
+                  '<blockquote>' +
+                  e(y.quote) +
+                  '</blockquote>' +
+                  hint(y.issue + '　' + y.cause) +
+                  note(y.advice) +
+                  (y.kind === '正例'
+                    ? btn(
+                        '提炼为本书偏好',
+                        () =>
+                          update({
+                            op: 'example',
+                            job: x.job,
+                            n: x.n,
+                            revision: x.revision,
+                            dimension: y.dimension,
+                          }),
+                        'bare small',
+                      )
+                    : ''),
+              ),
+            '没有逐段校验通过的诊断。',
+          ),
+      )
+    modal(
+      '写作技能进化',
+      stack(
+        split(
+          hint(
+            '风格档案 v' +
+              (d.profile.version || 0) +
+              ' · 已确认 ' +
+              (d.profile.examples?.length || 0) +
+              ' 条写作偏好',
+          ),
+          btn('偏好与权重', settings, 'small', 'settings'),
+        ) +
+          wrap(
+            field('场景、人物或评语', 'skill-q', query, 'maxlength="80"') +
+              btn(
+                '筛选',
+                () => {
+                  remember('skill-q')
+                  return growth(0, get('skill-q'))
+                },
+                'small',
+              ) +
+              btn('全部', () => growth(), 'bare small'),
+          ) +
+          fold(
+            '本书诊断 · ' + d.total + ' 份记录',
+            stats(d.metrics) +
+              hint('比率按百分数显示。文风按十分制评分。无样本时显示 —。') +
+              hint('各卷均分') +
+              stats(d.trends) +
+              hint('重复问题与次数') +
+              stats(d.weak, ' 次'),
+            true,
+          ) +
+          fold(
+            '候选与已启用版本 · ' + d.versions.length,
+            list(d.versions, version, '同类短板在不同章节重复出现后才产生候选。'),
+            !!d.versions.length,
+          ) +
+          fold(
+            '变更日志',
+            list(
+              d.history,
+              ([k, v, a, r, at]) =>
+                row(hint(at.slice(0, 16) + ' · ' + k + ' v' + v + ' · ' + (states[a] || a)) + hint(r)),
+              '暂无变更',
+            ),
+          ) +
+          list(d.items, chapter, '开启创作审阅后，这里会列出可回溯到段落的评审证据。') +
+          pages(d.total, offset, size, (p) => growth(p, query)),
+      ),
+      true,
+    )
+  }
+  return { identities, growth, history, remember }
+}

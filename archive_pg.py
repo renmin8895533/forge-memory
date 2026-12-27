@@ -56,6 +56,10 @@ def init(db):
         module.init(db)
     import passages
     passages.init(db)
+    import entity
+    entity.init(db)
+    import evolution
+    evolution.init(db)
 
 
 def latest(db, book):
@@ -230,7 +234,17 @@ def status(db, book):
         and (not c.origin or not coalesce(o.preface,false)) group by c.origin""",(book,)
     ):
         pending["source" if origin else "new"]=dict(first=first,last=last,count=count)
+    preface,known_preface,first,last,missing,refined=db.execute("""select
+        count(*) filter(where o.preface),count(c.facts) filter(where o.preface),
+        min(c.n) filter(where r.chapter is null and not coalesce(o.preface,false)),
+        max(c.n) filter(where r.chapter is null and not coalesce(o.preface,false)),
+        count(*) filter(where r.chapter is null and not coalesce(o.preface,false)),
+        count(r.chapter) filter(where not coalesce(o.preface,false))
+        from fm_chapter c left join fm_outline o on o.chapter=c.id
+        left join fm_close_read r on r.chapter=c.id where c.book=%s and c.origin""",(book,)).fetchone()
     return dict(
+        preface=preface,extract_total=source+latest_n-preface,extract_ready=extracted-known_preface,
+        pending_refine=dict(first=first,last=last,count=missing),refined_body=refined,
         pending_extract=pending,
         source=source,
         latest=latest_n,

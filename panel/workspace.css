@@ -487,3 +487,23 @@ dialog.immersive {
 .book-meter::-webkit-progress-bar{background:var(--mist)}
 .book-meter::-webkit-progress-value{background:#238371;border-radius:12px}
 @media(max-width:950px){.auto-grid{grid-template-columns:minmax(0,1fr)}.page-jump{justify-content:center;gap:6px}.page-jump input{width:5em}}
+
+
+.routes > summary {font-size:1.08rem;font-weight:700;cursor:pointer}
+.routes[open] > summary {margin-bottom:1rem}
+.routes > .flex {margin-bottom:.8rem}
+.conflict-check,.conflict-check>label {display:grid;grid-template-rows:auto auto;height:auto;align-items:start;gap:14px;min-width:0}
+.conflict-check textarea {display:block;max-width:100%;margin:0;min-height:9rem}
+.toc-list {display:grid;grid-template-columns:repeat(auto-fit,minmax(min(240px,100%),1fr));gap:.45rem}
+.toc-list button {justify-content:flex-start;white-space:normal;text-align:left;overflow-wrap:anywhere}
+.toc-list button.current {outline:2px solid currentColor}
+.roll-help,.recent-field {position:relative;min-width:0}
+.roll-help>label {cursor:help}
+.roll-help [role=tooltip] {display:none;background:#173d36;color:#fff;border-radius:10px;padding:.7rem .85rem;line-height:1.65;font-size:.86rem;box-shadow:0 6px 24px #0002;overflow-wrap:anywhere}
+.roll-help:is(:focus-within,:hover)>[role=tooltip]{display:block;margin-top:.45rem}
+.recent-field {flex:1}
+.recent>.small {min-height:1.7rem;padding:.15rem 0;font-size:.78rem}
+.recent-items:not([hidden]) {display:grid;gap:.3rem;border:1px solid #82968e55;padding:.5rem;border-radius:.7rem}
+.recent-items button {white-space:normal;overflow-wrap:anywhere;text-align:left}
+.recent-items .danger {flex-shrink:0}
+#cost-list {scroll-margin-top:6rem}

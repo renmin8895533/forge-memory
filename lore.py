@@ -32,7 +32,7 @@ class Fact(BaseModel):
     detail: str = Field(min_length=1, max_length=300)
     quote: str = Field(min_length=2, max_length=300)
     target: str = Field(default="", max_length=80)
-    entity_type: Literal["", "人物", "物品", "地点", "势力", "世界观"] = ""
+    entity_type: Literal["", "人物", "物品", "地点", "势力", "世界观","事件","能力"] = ""
     aliases: list[str] = Field(default_factory=list, max_length=12)
     # Identifiers distinguish namesakes. Empty = normal name resolution.
     identity: str = Field(default="", max_length=80)
@@ -225,8 +225,9 @@ def identities(rows):
     # Follow explicit alias edges, but keep multi-owner names unresolved.
     linked = defaultdict(set)
     for item in rows:
-        if item.get("kind") == "别名" and item.get("entity_type") != "人物":
+        if item.get("unresolved_identity") or (item.get("kind") == "别名" and item.get("entity_type") != "人物"):
             continue
+        if item.get("kind") not in ("人物","别名","关系","状态","知情","物资"):continue
         aliases = [item["target"]] if item["kind"] == "别名" else item.get("aliases", [])
         for alias in aliases:
             linked[normalize(alias)].add(normalize(item.get("identity") or item["subject"]))
@@ -293,6 +294,9 @@ def build(rows, source_count, latest_n):
     for item in rows:
         kind = item["kind"]
         key = item["subject"]
+        if item.get("unresolved_identity"):
+            flags.append(dict(reason="称谓存在歧义，请在人物与实体消歧中核实",fact=item))
+            continue
         if kind == "别名" and item.get("entity_type") != "人物":
             if not item.get("entity_type"):
                 flags.append(dict(reason="别名尚未确认实体类型", fact=item))
@@ -381,7 +385,19 @@ def state(db, book, *, until=None, origin=None):
             source, last = min(source, until), 0
         else:
             last = min(last, until)
-    return build(list(history(db, book, until=until, origin=origin)), source, last)
+    import entity
+    items=list(history(db,book,until=until,origin=origin))
+    if not items:return build([],source,last)
+    import canon
+    data=canon.rows(db,book,source,resolve=False)
+    data.extend(dict(x,n=x["chapter"],lane="",pos=x.get("pos")) for x in items if not x["origin"])
+    result=entity.resolve(db,book,source,data)
+    state=build(entity.apply(items,result,graph=True),source,last)
+    for name,person in state['people'].items():
+        p=result['index'].get(('人物',name))
+        if p:person['character_id']=p['character_id']
+    state["identity_pending"]=sum(d["status"]=="待核" for d in result["decisions"])
+    return state
 
 
 def timeline(db, book, query="", kind="", origin=None, offset=0, limit=50):
@@ -414,14 +430,14 @@ def timeline(db, book, query="", kind="", origin=None, offset=0, limit=50):
     return dict(total=len(rows), items=rows[offset : offset + limit])
 
 
-def proposals(db, book):
+def proposals(db,book,dismissed=False,offset=0,limit=500):
     return [
         dict(id=id, origin=source, chapter=n, fact=item, reason=reason)
         for id, source, n, item, reason in db.execute(
             """SELECT p.id,c.origin,c.n,p.detail,p.reason
              FROM fm_proposal p JOIN fm_chapter c ON c.id=p.chapter
-             WHERE c.book=%s AND p.status='pending' ORDER BY c.origin DESC,c.n,p.id LIMIT 500""",
-            (book,),
+             WHERE c.book=%s AND p.status=%s ORDER BY c.origin DESC,c.n,p.id LIMIT %s OFFSET %s""",
+            (book,'dismissed' if dismissed else 'pending',limit,offset),
         )
     ]
 
@@ -436,6 +452,10 @@ def edit(db, book, origin, n, op, fact=None, slot=None, revision=None, proposal=
     if not row:
         raise LookupError("找不到要编辑的章节")
     cid, body, items, manual, version = row
+    if op=="restore":
+        if not db.execute("update fm_proposal set status='pending' where id=%s and chapter=%s and status='dismissed' returning id",(proposal,cid)).fetchone():
+            raise ValueError("该项未被忽略或不属于本章")
+        return dict(revision=version)
     if proposal is not None:
         ok = db.execute(
             """UPDATE fm_proposal SET status=%s WHERE id=%s AND chapter=%s

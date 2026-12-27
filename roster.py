@@ -8,7 +8,7 @@ from psycopg.types.json import Jsonb
 
 SETTINGS = ContextVar("book_settings", default={})
 CHAPTER = ContextVar("current_chapter", default=None)
-EXTRA = {"STYLE": "REVIEW", "READER": "REVIEW", "REVISE": "WRITE", "CHIEF": "REVIEW"}
+EXTRA = {"REFINE":"EXTRACT", "STYLE": "REVIEW", "READER": "REVIEW", "REVISE": "WRITE", "CHIEF": "REVIEW"}
 EFFORTS = ("off", "none", "minimal", "low", "medium", "high", "xhigh", "max")
 
 
@@ -83,7 +83,7 @@ def save(db, book, data, names):
             if not isinstance(v,dict) or set(v)!={"model","effort"} or not isinstance(v["model"],str) or v["model"] not in names or v["effort"] not in EFFORTS or v["effort"] not in (catalog.get(v["model"],{}).get("efforts") or EFFORTS):raise ValueError("角色思考档位不受支持")
         result["role_efforts"]=roles
     if "memory_mode" in data:
-        if data["memory_mode"] not in ("auto","excerpt","memory"):raise ValueError("未知记忆策略")
+        if data["memory_mode"] not in ("auto","excerpt","memory","compact"):raise ValueError("未知记忆策略")
         result["memory_mode"]=data["memory_mode"]
     if "cache_prefix" in data:
         if type(data["cache_prefix"])!=bool:raise ValueError("缓存设置无效")

@@ -29,7 +29,7 @@ import speed
 import story
 import writing
 
-VERSION = "1.7.0"
+VERSION = "1.8.0"
 
 
 @asynccontextmanager
@@ -191,7 +191,7 @@ class Request(BaseModel):
     key: str = Field(default="", max_length=64)
     rule: continuity.Rule | None = None
     intent: continuity.Intent | None = None
-    op: Literal["add", "remove", "replace", "dismiss", "undo"] = "add"
+    op: Literal["add", "remove", "replace", "dismiss", "restore", "undo"] = "add"
     slot: int | None = Field(default=None, ge=0)
     proposal: int | None = Field(default=None, ge=1)
     upload: str = Field(default="", max_length=64)
@@ -203,7 +203,7 @@ class Request(BaseModel):
     target: int = Field(default=0, ge=0, le=12000)
     revise: bool = False
     job: str = Field(default="", max_length=64)
-    role: Literal["EXTRACT", "PLAN", "WRITE", "REVIEW", "STYLE", "READER", "REVISE", "CHIEF"] = "EXTRACT"
+    role: Literal["EXTRACT", "REFINE", "PLAN", "WRITE", "REVIEW", "STYLE", "READER", "REVISE", "CHIEF"] = "EXTRACT"
     model: str = Field(default="", max_length=256)
     routes: dict | None = None
     scores: list[StrictInt] | None = Field(default=None, max_length=5, strict=True)
@@ -280,7 +280,7 @@ def handle(req: Request):
                 db, book, a, dict(chapter=req.chapter, count=req.count, query=req.query, stamp=req.digest)
             )
         if a == "refine":
-            return jobs.enqueue(db, book, a, dict(start=req.start,end=req.end,**chapter_work.settings(req.fact)))
+            return jobs.enqueue(db, book, a, dict(start=req.start,end=req.end,reread=req.renew,**chapter_work.settings(req.fact)))
         if a == "workshop":
             return jobs.enqueue(
                 db,
@@ -350,7 +350,8 @@ def handle(req: Request):
         if a == "timeline":
             return lore.timeline(db, book, req.query, req.kind, req.origin, req.offset, req.limit)
         if a == "review_queue":
-            return {"items": lore.proposals(db, book)}
+            return {"items": lore.proposals(db,book,req.kind=="dismissed",req.offset,req.limit if req.kind else 500),
+                    "counts":dict(db.execute("select p.status,count(*) from fm_proposal p join fm_chapter c on c.id=p.chapter where c.book=%s group by p.status",(book,)).fetchall())}
         if a == "edit":
             if req.origin is None:
                 raise ValueError("请选择原著或续作")

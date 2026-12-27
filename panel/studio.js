@@ -138,8 +138,8 @@ export function studio(ui) {
       track('全书向量化', s.indexed, s.paragraphs, '段') +
       track('本地大纲提炼', m.mapped, m.chapters, '章', m.preface ? '另含卷首' : '') +
       track('场景拆解', report.lens || 0, s.source, '篇') +
-      track('模型精读', m.refined, m.total, '篇') +
-      track('结构化记忆', s.extracted, s.source + s.latest, '篇') +
+      track('模型精读', s.refined_body??m.refined, s.refined_body==null?m.total:m.chapters, '章', m.preface?'仅计正文':'') +
+      track('结构化记忆', s.extract_ready??s.extracted, s.extract_total??s.source+s.latest, '章', m.preface?'仅计正文':'') +
       '</div>' +
       '<div class="pulse">' +
       split(
@@ -298,36 +298,50 @@ export function studio(ui) {
       (x ? '<details><summary>对照本地摘纲</summary>' + beats + '</details>' : beats || hint('待提炼')) +
       wrap(
         btn('阅读原文', () => reader({ origin: true, chapter: r.n }), 'small', 'book') +
-          (!x ? btn('精读本章', () => refine(r.n), 'small', 'scroll') : '') ,
+          (r.n>offset()?btn(x?'重新精读本章':'精读本章', () => refine(r.n,!!x), 'small', 'scroll'):'') ,
       ) +
       '</section>'
     )
   }
-  function refine(n) {
-    if (n) return submitReading(n, n,{parallel:1,pack:1})
+  async function refine(n,redo=false) {
+    if (n) return submitReading(n,n,{parallel:1,pack:1},redo)
+    const owner=book(), s=await ask('status')
+    if(owner!==book())return
+    const gap=s.pending_refine
+    const first=gap?.first?gap.first-offset():Math.max(1,at-offset())
+    if(report.map.total<=offset())throw Error('尚无正文章节')
     modal(
       '模型精读',
-      grid(
-        field('起始章', 'read-start', Math.max(1, at - offset()), digits) +
-          field('结束章', 'read-end', Math.max(1, at - offset()), digits),
-      ) +
-        ui.modelControls({},true)+note('按原书章号，已有精读的章节会跳过。') +
-        btn('核对范围', () => submitReading(ordinal(num('read-start')), ordinal(num('read-end'))), 'primary'),
+      stack(
+        hint(gap?.count?'尚有 '+gap.count+' 章未精读，已选中首个缺口。':'正文已精读完毕，可指定范围重新精读。')+
+        grid(
+          field('起始章','read-start',first,digits)+field('结束章','read-end',first,digits)
+        )+
+        (gap?.count?btn('全部未精读章节',()=>{
+           $('[name=read-start]',dialog).value=first
+           $('[name=read-end]',dialog).value=gap.last-offset()
+           $('[name=read-action]',dialog).value='missing'
+        },'small bare'):'')+
+        select('处理方式','read-action',[['missing','只补缺口 · 跳过已有结果'],['redo','重新精读 · 包括已有结果']],gap?.count===0?'redo':'missing')+
+        ui.modelControls({},true)+note('按原书章号，重新精读成功后替换该章结果。失败或暂停时保留上次结果。')+
+        btn('核对范围',()=>submitReading(ordinal(num('read-start')),ordinal(num('read-end')),ui.modelOptions(),input('read-action')==='redo'),'primary')
+      )
     )
   }
-  function submitReading(a, b, fact=ui.modelOptions()) {
-    if (!a || a > b || b > report.map.total || !Number.isInteger(a) || !Number.isInteger(b)) throw Error('请检查精读范围')
-    const count = b - a + 1
+  async function submitReading(a,b,fact,renew=false) {
+    if (a<=offset()||a>b||b>report.map.total||!Number.isInteger(a)||!Number.isInteger(b)) throw Error('请检查精读范围')
+    const owner=book(), {selected}=await ask('models')
+    if(owner!==book())return
+    const route=selected.REFINE||selected.EXTRACT
+    if(!route)throw Error('请先在模型与路由中配置模型精读通道')
     return confirmBox(
-      '提交精读',
-      label(a) +
-        (a === b ? '' : ' 至 ' + label(b)) +
-        '。将发送所选原文给提取模型，逐章生成因果梗概、转折引文和人物声音。预计最多处理 ' +
-        count +
-        ' 篇，重试会另计。' +
-        notice(),
+      renew?'重新精读':'提交精读',
+      label(a)+(a===b?'':' 至 '+label(b))+'。将所选原文发送给精读模型 '+route+
+      (selected.REFINE?'':'（跟随记忆提取）')+'，逐章生成因果梗概、转折引文和人物声音。'+
+      (renew?'包含已精读章，成功后更新。':'自动跳过已精读章。')+'最多处理 '+(b-a+1)+' 章，重试会另计。'+notice(),
       async () => {
-        await ask('refine', { start: a, end: b, fact, confirm: true })
+        if(owner!==book())throw Error('书库已更换')
+        await ask('refine',{start:a,end:b,renew,fact,confirm:true})
         await refresh('已交给 N100，关闭页面后继续处理')
       },
     )
@@ -408,7 +422,7 @@ export function studio(ui) {
           ) +
           field('筛选章名、关键词或精读内容', 'find-outline', needle, 'maxlength="80"') +
           wrap(
-            btn('筛选', () => readAt(1, get('find-outline')), 'primary small', 'search') +
+            btn('筛选', () => {ui.insights.remember('find-outline');return readAt(1, get('find-outline'))}, 'primary small', 'search') +
               btn('清除', () => readAt(ordinal(1)), 'bare small'),
           ),
       ),

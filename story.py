@@ -17,7 +17,7 @@ kind 只可取 人物、状态、知情、物资、关系、别名、事件、�
 状态可加 attribute、value 两个字符串，如 生死、死亡 或 所在地、成都。事件可加 time 原文时间。
 对于确有悬念的线索用短名作 subject，发展和回收严格沿用 open_threads 或本章前面伏笔的 subject。普通未完事件不都是伏笔。
 承诺和追查用债务，交代是否结清。能力、物品和伏笔用固定短名作 subject。可选字段 owner 持有人，quantity 数量整数，location 地点，condition 恢复条件，requires 前因，consequence 后果，facet 肉体或灵魂，via 信息渠道，scope 已知/未知/作者/误解，confidence 正文/传闻/猜测/谎言/对话，perspective 当前/回忆/预想，tick 只用于原文明确的可比时间序号。知情的 target 是秘密。部分回收必须用发展，attribute 为进度，value 为部分回收。
-不推断人物内心，不把类比当事实。每条 detail 只写最关键的变化，不超过 40 个字。至多选 14 条，不要多余字段。若无可靠事实输出 {"facts":[]}。"""
+同一人物异名需有叙述揭示并登记别名、原始称呼和类型，代词用在场者与对话上下文消歧，无法确认不补造。冒名、替身、分身及转世保留独立身份并记录关系，尽可能标出同名者的identity。不要用单次传闻合并。不推断人物内心，不把类比当事实。每条 detail 只写最关键的变化，不超过 40 个字。至多选 14 条，不要多余字段。若无可靠事实输出 {"facts":[]}。"""
 
 
 def parts(text, size=7600):
@@ -42,7 +42,7 @@ def _snapshot(db, book, source, n):
 def _next(db, book, origin, start, end):
     return db.execute(
         """SELECT id,body,origin,n FROM fm_chapter
-        WHERE book=%s AND facts IS NULL AND origin=coalesce(%s::boolean,origin)
+        WHERE book=%s AND facts IS NULL AND not exists(select from fm_outline o where o.chapter=fm_chapter.id and o.preface) AND origin=coalesce(%s::boolean,origin)
         AND n BETWEEN %s AND %s ORDER BY origin DESC,n LIMIT 1""",
         (book, origin, start, end or 2147483647),
     ).fetchone()

@@ -50,16 +50,30 @@ export function rollingStudio(ui) {
     next: '下卷构思',
   }
   const keys = ['卷长度', '剧情自由度', '伏笔密度', '人物出场', '主支线比例', '卷末钩子']
-  const tick = (k, t) => '<label class="check"><input type="checkbox" name="' + k + '">' + e(t) + '</label>'
+  const tips = {
+    卷长度:'约束单卷篇幅与起落。建议先留空，让模型按阶段目标划卷，也可写每卷约十万字。',
+    剧情自由度:'控制偏离远期设想的幅度。建议固定终局与硬设定，允许过程随正文调整。',
+    伏笔密度:'约束线索数量和兑现节奏。建议每卷聚焦一至三条主伏笔，记录回收条件。',
+    人物出场:'限定关键人物的登场与退场条件。建议按动机和行程入场，旧人回归先给铺垫。',
+    主支线比例:'控制支线篇幅。建议主线约七成，支线应改变利益、信息或关系。',
+    卷末钩子:'决定阶段收束方式。建议兑现本卷核心承诺后，通过决定或代价引出下一卷。',
+    horizon:'只细跟近期分卷，远期保留弹性。推荐三卷，群像多线可提高到四至六卷。',
+    each:'每章保存后等待确认。首卷校准时可开，长篇连续写作建议关闭。',
+    skipDetail:'跳过首卷细纲的人工确认，阻断项仍需处理。初次使用建议关闭。',
+    manualNext:'完卷核验后停在报告，暂不请求下一卷方案。需要控制费用或亲自调整方向时建议开启。'
+  }
+  const help=(k,html)=>'<div class="roll-help" title="'+e(tips[k])+'">'+html.replace('<label','<label data-help').replace('<input ','<input aria-describedby="help-'+k+'" ')+
+    '<span role="tooltip" id="help-'+k+'">'+e(tips[k])+'</span></div>'
+  const tick = (k, t) => help(k,'<label class="check"><input type="checkbox" name="' + k + '">' + e(t) + '</label>')
   const yes = (root, k) => !!root.querySelector('[name="' + k + '"]')?.checked
   const settings = () =>
     '<details class="rolling-controls"><summary>分卷与审阅偏好 · 可选</summary>' +
     stack(
       hint('先定全书方向。每卷完结后核对正文，选用或合并下卷方案。') +
         '<div class="roll-cols">' +
-        keys.map((k, i) => field(k, 'roll' + i, '', 'maxlength="180" placeholder="交给模型"')).join('') +
+        keys.map((k, i) => help(k,field(k, 'roll' + i, '', 'maxlength="180" placeholder="交给模型"'))).join('') +
         '</div>' +
-        field('近期重点跟踪卷数', 'horizon', 3, 'type="number" min="1" max="12"') +
+        help('horizon',field('近期重点跟踪卷数', 'horizon', 3, 'type="number" min="1" max="12"')) +
         tick('each', '每章存稿后暂停审阅') +
         tick('skipDetail', '首卷无阻断时自动确认细纲') +
         tick('manualNext', '完卷后先停留在报告，另行启动下卷构思'),

@@ -1,4 +1,4 @@
-// Authenticated workbench. Only the presentation preference persists on this device.
+// Authenticated workbench. Route credentials are never written to browser storage.
 import {production} from './production.js'
 import {providerManager} from './providers.js'
 export function workspace(ui) {
@@ -38,7 +38,6 @@ export function workspace(ui) {
     book,
     status,
     studioUI,
-    jobs,
   } = ui
   const { ordinal, label, offset } = studioUI
   const get = (k) => input(k, app),
@@ -58,7 +57,8 @@ export function workspace(ui) {
   const tri = (html) => '<div class="three">' + html + '</div>'
   const nums = 'type="number" min="1" step="1"'
   const roles = {
-    EXTRACT: '原著提取',
+    EXTRACT: '记忆提取',
+    REFINE: '模型精读',
     PLAN: '剧情规划',
     WRITE: '正文创作',
     REVIEW: '逻辑审稿',
@@ -90,10 +90,23 @@ export function workspace(ui) {
     a.click()
     setTimeout(() => URL.revokeObjectURL(url), 30000)
   }
-  let activeCatalog = {}
+  let activeCatalog = {}, profiles = {}
+  const fallbackRole = {REFINE:'EXTRACT',STYLE:'REVIEW',READER:'REVIEW',CHIEF:'REVIEW',REVISE:'WRITE'}
+  const inherit = k => fallbackRole[k] ? '跟随'+roles[fallbackRole[k]] : '停用此角色'
+  function routeBox(name,body,tools) {
+    const pref='forge:fold:'+book()+':'+name
+    let open=true
+    try { open=localStorage.getItem(pref)!=='closed' } catch {}
+    return '<details class="box routes" data-pref="'+e(pref)+'" '+(open?'open':'')+'><summary>'+e(name)+'</summary>'+wrap(tools)+body+'</details>'
+  }
+  app.addEventListener('toggle',({target})=>{
+    if(target.matches?.('details.routes[data-pref]')) {
+      try {localStorage.setItem(target.dataset.pref,target.open?'open':'closed')} catch {}
+    }
+  },true)
   function levels(k) {
     const available=activeCatalog[k]?.efforts
-    return [['','沿用模型配置'],...(available?.length?available:['off','none','minimal','low','medium','high','xhigh','max'])]
+    return [['',k ? '使用模型思考档位 · '+(profiles[k]?.effort||'供应商默认') : '随所选通道生效'],...(available?.length?available:['off','none','minimal','low','medium','high','xhigh','max'])]
   }
   app.addEventListener('change',ev=>{
     const target=ev.target
@@ -106,6 +119,7 @@ export function workspace(ui) {
       s = d.settings,
       c = d.catalog
     activeCatalog = c
+    profiles = s.profiles || {}
     const names = Object.keys(c)
     const labelFor = (k) => [c[k]?.display, c[k]?.label || k].filter(Boolean).join(' · ')
     const options = (keys) => keys.map((k) => [k, labelFor(k)])
@@ -118,7 +132,7 @@ export function workspace(ui) {
             : '需 DSH 在线'
           : '服务端'
     function probe(role) {
-      const model = get(role)
+      const model = get(role) || (fallbackRole[role] && get(fallbackRole[role]))
       if (!model) throw Error('请先选择模型')
       confirmBox(
         '测试连接',
@@ -176,7 +190,7 @@ export function workspace(ui) {
         stack(
           hint(k + '　' + (v.protocol || '')) +
             tri(
-              select('思考强度', 'effort' + i, [['', '跟随模型'], ...efforts], p.effort) +
+              select('思考强度', 'effort' + i, [['', '供应商默认档位'], ...efforts], p.effort) +
                 field(
                   '上下文上限',
                   'context' + i,
@@ -208,11 +222,11 @@ export function workspace(ui) {
       '<div class="savebar">' +
       split(hint('本书独立设置 · 密钥保留在服务端或 DSH'), btn('保存全部设置', save, 'primary', 'check')) +
       '</div>' +
-      box('上下文与用量',grid(select('前文记忆','memory-mode',[['auto','按需 · 策划详读，正文精选'],['excerpt','只用原文摘录'],['memory','全书记忆与精读']],s.memory_mode||'auto')+
+      box('上下文与用量',grid(select('前文记忆','memory-mode',[['auto','自动 · 根据剧情切换按需与全书'],['compact','固定按需 · 策划详读，正文精选'],['excerpt','只用原文摘录'],['memory','全书记忆与精读']],s.memory_mode||'auto')+
          select('输入缓存','prefix-mode',[['on','优先复用固定前缀'],['off','保持原顺序']],s.cache_prefix===false?'off':'on'))+
-         hint('按需模式让策划和审读查精读与历史，正文只取相关事实和原段。只用原文摘录会省去额外记忆包。全书记忆与精读会给正文更多背景。三种模式都保留人物、伏笔和设定冲突检查。'),
+         hint('自动模式平时精选事实和原段，遇到人物回归、伏笔兑现或复杂转折时扩大检索。全书模式也只送入与本章相关的历史。各模式均核对人物、伏笔和设定。'),
          btn('峰谷提醒与缓存',prod.policyPanel,'small','time'))+
-      box(
+      routeBox(
         '模型提供商',
         hint(
           '官方 OAuth 通道在 N100 上使用已登录的 Codex CLI，支持思考强度和本地上下文限制。CLI 自行控制温度、输出长度。其他通道参数依接口能力生效。',
@@ -226,21 +240,21 @@ export function workspace(ui) {
         wrap(chip(names.length + ' 个通道')+btn('管理提供商与密钥',manageProviders,'small','settings')),
         'db',
       ) +
-      box(
+      routeBox(
         '角色分工',
         grid(
           many(Object.entries(roles), ([k, name]) =>
             stack(
-              select(name, k, [['', '沿用默认或停用'], ...options(d.options[k])], d.selected[k]) +
+              select(name, k, [['', inherit(k)], ...options(d.options[k]||d.options[fallbackRole[k]]||[])], d.selected[k]) +
               select('角色思考档位','effort-'+k,levels(d.selected[k]),s.role_efforts?.[k]?.model&&s.role_efforts[k].model===d.selected[k]?s.role_efforts[k].effort:'')+
                 split(
-                  hint(d.selected[k] ? route(d.selected[k]) : '未指定'),
+                  hint(d.selected[k] ? route(d.selected[k]) : inherit(k)),
                   btn('测试连接', () => probe(k), 'bare small'),
                 ),
             ),
           ),
         ),
-        hint('测试单独计费'),
+        hint('角色档位优先于模型档位。跟随模式使用对应角色的模型，模型精读未单独设置时也跟随记忆提取的思考档位。测试单独计费。'),
         'people',
       ) +
       box(
@@ -284,6 +298,7 @@ export function workspace(ui) {
       const start = number('from'),
         end = number('until')
       if (end && end < start) throw Error('终章须大于或等于起章')
+      ui.insights.remember('match')
       filters = {
         query: get('scene'),
         text: get('match'),
@@ -509,9 +524,13 @@ export function workspace(ui) {
             ),
           ),
         ),
-      chip(x.items.filter((x) => x.enabled).length + ' 项已启用'),
+      wrap(chip(x.items.filter((x) => x.enabled).length + ' 项已启用')+btn('写作技能进化',()=>ui.insights.growth(),'primary small')),
       'card',
     )
+  }
+  function elapsed(n) {
+    const s=Math.floor(n||0)
+    return (s>=3600?Math.floor(s/3600)+' 小时 ':'')+(s>=60?Math.floor(s%3600/60)+' 分 ':'')+s%60+' 秒'
   }
   function queues(d) {
     return many(
@@ -523,11 +542,12 @@ export function workspace(ui) {
               '<b>' +
                 e(j.book) +
                 '</b>' +
-                e(jobs[j.kind] || j.kind) +
+                e(ui.taskName(j)) +
                 chip(states[j.status] || j.status, j.status === 'failed' ? 'bad' : ''),
             ),
             hint(fmt(j.done) + ' / ' + fmt(j.total)),
           ) +
+            (j.elapsed_seconds!=null ? hint('耗时 '+elapsed(j.elapsed_seconds)+' · 含等待') : '') +
             (j.due
               ? hint('预约 ' + new Date(j.due).toLocaleString('zh-CN') + ' · 优先级 ' + j.priority)
               : '') +
@@ -573,7 +593,7 @@ export function workspace(ui) {
     )
   }
   async function ops() {
-    const d = await canvas('ops')
+    const d = await canvas('ops',{offset: filters.cost || 0})
     const set = async (kind, index = 0) => {
       await write(kind, { index })
       await refresh(kind === 'snapshot' ? '已提交快照' : '已保存')
@@ -664,8 +684,24 @@ export function workspace(ui) {
       ) +
       '</div>' +
       box(
-        '模型用量 · 最近 80 组',
-        many(
+        '模型用量 · '+(d.cost_total??d.costs.length)+' 组',
+        '<div id="cost-list">'+costRows(d)+'</div>',
+      )
+    )
+  }
+  function costRows(d) {
+    const size=d.cost_limit||10
+    const turn=async p=>{
+      const el=$('#cost-list')
+      const key=book(),token=++costToken
+      const next=await canvas('ops',{offset:(p-1)*size})
+      if (!el?.isConnected || key!==book() || token!==costToken) return
+      filters.cost=next.cost_offset||0
+      ui.release(el)
+      el.innerHTML=costRows(next)
+      el.scrollIntoView?.({block:'start'})
+    }
+    return many(
           d.costs,
           (r) =>
             row(
@@ -677,14 +713,14 @@ export function workspace(ui) {
                   fmt(r.tokens) +
                     ' 词元 · 估算 ' +
                     Number(r.amount).toFixed(5) +
+                    (r.cache_input?' · 缓存命中 '+(100*r.cache_hits/r.cache_input).toFixed(1)+'%':' · 缓存未报告') +
                     (r.unknown ? ' · ' + r.unknown + ' 次用量或价格缺失' : ''),
                 ),
             ),
           '暂无请求记录。',
-        ),
-      )
-    )
+        ) + (d.cost_total>size?ui.pageJump(1+Math.floor(d.cost_offset/size),Math.ceil(d.cost_total/size),turn):'')
   }
+  let costToken=0
   async function tick() {
     const el = $('#ops-list')
     if (!el || document.hidden || dialog.open || el.contains(document.activeElement)) return

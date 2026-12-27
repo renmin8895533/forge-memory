@@ -10,7 +10,7 @@ from psycopg.types.json import Jsonb
 import archive_pg as pg
 
 KINDS = "人物 状态 别名 知情 关系 事件 地点 势力 物品 物资 世界观 伏笔 发展 回收 能力 债务 规则".split()
-FIELDS = "subject identity target target_identity kind attribute value detail quote time owner location condition reason via scope confidence effect consequence requires perspective facet".split()
+FIELDS = "entity_type subject identity target target_identity kind attribute value detail quote time owner location condition reason via scope confidence effect consequence requires perspective facet".split()
 HIGH = {
     "死亡",
     "失踪",
@@ -55,7 +55,7 @@ ABSENT = {
 }
 HEDGES = r"传闻|听说|据说|谣言|似乎|猜测|怀疑|可能|多半|自称|谎称|误以为|以为|疑似|声称|或许|未证实"
 UNKNOWN = {"传闻", "猜测", "谎言", "误解", "推测", "未核实", "对话"}
-PROMPT = """另附 changes 数组，限本章已兑现的事实变更，不把计划当事实。每条含 kind、subject、detail、quote（同一自然段逐字连续引文，6至70字，若有重复须带同段独有的上下文，不跨段拼接）。kind 限人物、状态、别名、关系、知情、伏笔、发展、回收、能力、物品、事件、地点、规则、债务。伏笔和债务用既有短名，部分回收须明确。status 请用 attribute 和 value 成对描述，如 生死/死亡、位置/东门、持有/转交。知情的 subject 是人物，target 是秘密内容，scope 为已知/未知/误解/作者，via 记传播途径。可选 time 故事时间、tick 明确可比的故事时间序号、perspective 当前/回忆/预想、condition 重新生效条件、owner 持有人、quantity 数量、location 地点、requires 前因、consequence 后果、facet 肉体或魂魄、confidence 正文/传闻/猜测/谎言/对话。新承诺必须登记债务。"""
+PROMPT = """另附 changes 数组。人物异名必须提供同段身份揭示，kind=别名 时 subject 为主名称，target 为别称，entity_type 为类型。不要把同名、冒名等同于别名。限本章已兑现的事实变更，不把计划当事实。每条含 kind、subject、detail、quote（同一自然段逐字连续引文，6至70字，若有重复须带同段独有的上下文，不跨段拼接）。kind 限人物、状态、别名、关系、知情、伏笔、发展、回收、能力、物品、事件、地点、规则、债务。伏笔和债务用既有短名，部分回收须明确。status 请用 attribute 和 value 成对描述，如 生死/死亡、位置/东门、持有/转交。知情的 subject 是人物，target 是秘密内容，scope 为已知/未知/误解/作者，via 记传播途径。可选 time 故事时间、tick 明确可比的故事时间序号、perspective 当前/回忆/预想、condition 重新生效条件、owner 持有人、quantity 数量、location 地点、requires 前因、consequence 后果、facet 肉体或魂魄、confidence 正文/传闻/猜测/谎言/对话。新承诺必须登记债务。"""
 RULES = """以校验资料为约束。历史、传闻、角色知识和计划分别处理，人物只知道其有证据获知的事。禁止凭空复活、重开已废弃或已完结线索、恢复物品或能力。久未露面要先建立因果和路程。回忆不能改变现状。冲突时核对原文，未证实不作为事实。不得为满足结局而编造例外。"""
 
 
@@ -362,7 +362,7 @@ def decide(db, book, doc):
     return {"seq": seq, "affected": affected, "review_from": effective}
 
 
-def rows(db, book, cut, lane="", upto=0):
+def rows(db, book, cut, lane="", upto=0,resolve=True):
     sync(db, book, cut)
     out = []
     for ref, ln, n, rev, d, stamp, current, seq, patch, why, at in db.execute(
@@ -389,6 +389,9 @@ def rows(db, book, cut, lane="", upto=0):
         if not current:
             x["source_changed"] = True
         out.append(x)
+    if resolve and out:
+        import entity
+        entity.apply(out,entity.resolve(db,book,cut,out,lane,upto))
     return out
 
 
@@ -429,7 +432,7 @@ def project(items, now=None):
         if not x.get("identity") and len(aliases[name]) > 1:
             x["pending"] = True
             x["ambiguity"] = True
-        x["entity_id"] = ident(key, k if k in ("伏笔", "债务", "物品", "地点", "规则") else "角色")
+        x["entity_id"] = x.get("character_id") or ident(key, k if k in ("伏笔", "债务", "物品", "地点", "规则") else "角色")
         x["names"] = list(dict.fromkeys([name, *names[key]]))
         if len(aliases[name])>1:
             x["ambiguous_name"]=name
@@ -502,6 +505,8 @@ def evidence(x):
             "start",
             "end",
             "subject",
+            "character_id",
+            "names",
             "target",
             "domain",
             "state",
@@ -650,6 +655,7 @@ def report(db, book, cut, signal, lane="", upto=0, *, now=None, hybrid=True, ite
         until=until,
         total=len(items),
         subjects=words,
+        strategy=__import__("craft").choose("auto",dict(subjects=words,risks=alerts,due=due,current=current[:40],until=until),signal),
         current=list(map(evidence, current[:40])),
         history=[evidence(x) for x in ranked if x["validity"] not in ("当前", "待核")][:10],
         risks=alerts[:30],
@@ -667,7 +673,9 @@ def private(x):
 
 
 def packet(rep, mode, role, pov="", items=()):
-    wide = mode == "memory" or (mode == "auto" and role in ("PLAN", "CHIEF", "REVIEW"))
+    from craft import choose
+    plan=(rep.get("strategy") if mode=="auto" else None) or choose(mode,rep)
+    wide=plan["mode"]=="memory" or (plan["mode"]=="compact" and role in ("PLAN","CHIEF","REVIEW"))
     writing = role in ("WRITE", "REVISE")
     guards = [
         dict(对象=t["subject"], 限制=t["rule"], 状态=t["state"], 依据=[t["n"], t.get("pos")])

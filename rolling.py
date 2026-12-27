@@ -8,6 +8,7 @@ import re
 from psycopg.types.json import Jsonb
 
 import canon
+import craft
 import model_router as models
 import novel
 
@@ -298,7 +299,7 @@ def prompt_ledger(rows, signal, until):
                 x.get("pos"),
                 x.get("scope", ""),
                 x.get("change_reason", "")[:65],
-                x.get("identity", ""),
+                x.get("character_id",x.get("identity", "")),
                 x.get("aliases", []),
                 x.get("locked", False),
             ]
@@ -490,7 +491,7 @@ class Runner:
         if self.epoch() != self.p["epoch"]:
             raise ValueError("设定变化，请恢复后重新校验")
         self.db.commit()
-        result = models.chat("PLAN", POLICY + PROMPTS[phase], packet)
+        result = models.chat("PLAN", craft.ROLLING+craft.IDENTITY+POLICY+craft.STAGE[phase]+PROMPTS[phase], packet)
         if self.epoch() != self.p["epoch"]:
             raise ValueError("新设定已生效，旧规划不会覆盖，请恢复")
         return validate(phase, result, count)
@@ -632,7 +633,7 @@ class Runner:
                 info = canon.redact(info, old, pov)
             self.db.commit()
             out = autowrite.check(
-                stage, models.chat(role, autowrite.instructions(stage, skill), info)
+                stage, models.chat(role, craft.ROLLING+autowrite.instructions(stage,skill),info)
             )
             if self.epoch() != self.p["epoch"]:
                 raise ValueError("设定更新，请恢复复核")
@@ -1002,8 +1003,8 @@ def action(db, book, q):
                     raise ValueError("原稿已更新")
                 lines = proposal["text"]
                 current_epoch = db.execute(
-                    "select coalesce(max(r.seq),0) from fm_ruling r join fm_canon c on c.id=r.fact where c.book=%s and c.lane in ('',%s)",
-                    (book, p["key"]),
+                    "select (select coalesce(max(seq),0) from fm_identity_log where manual and book=%s and lane in ('',%s)) + coalesce(max(r.seq),0) from fm_ruling r join fm_canon c on c.id=r.fact where c.book=%s and c.lane in ('',%s)",
+                    (book,p["key"],book,p["key"]),
                 ).fetchone()[0]
                 if (
                     p["epoch"] != current_epoch

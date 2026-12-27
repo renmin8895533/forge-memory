@@ -88,7 +88,7 @@ def list_jobs(db, book):
             params={
                 k: v
                 for k, v in params.items()
-                if k in ("origin", "start", "end", "chapter", "mode", "run", "ticket","task","parallel","pack","flow","gate","split_calls","last_split")
+                if k in ("origin", "start", "end", "chapter", "mode", "run", "ticket","task","parallel","pack","reread","flow","gate","split_calls","last_split")
             },
         )
         for id, kind, status, done, total, error, changed, params, created in db.execute(
@@ -133,10 +133,11 @@ def enqueue(db, book, kind, params):
     elif kind == "refine":
         if not params["end"] or params["end"]>db.execute("select coalesce(max(n),0) from fm_chapter where book=%s and origin",(book,)).fetchone()[0]:
             raise ValueError("请限定为已导入的本书章节")
-        chapters = atelier.todo(db, book, params["start"],params["end"])
+        chapters = atelier.todo(db,book,params["start"],params["end"],params.get("reread",False))
         if any(c[2] > 25000 for c in chapters):
             raise ValueError("含超长章，请拆分后精读")
-        if not model_router.choices(db, book)["EXTRACT"]:
+        routes=model_router.choices(db,book)
+        if not (routes.get("REFINE") or routes["EXTRACT"]):
             raise ValueError("缺少精读模型")
         total = len(chapters)
     elif kind == "extract":
@@ -144,7 +145,7 @@ def enqueue(db, book, kind, params):
             raise ValueError("请先配置记忆提取模型")
         total = db.execute(
             """SELECT count(*) FROM fm_chapter WHERE book=%s AND facts IS NULL
-             AND origin=coalesce(%s::boolean,origin) AND n BETWEEN %s AND %s""",
+             AND not exists(select from fm_outline o where o.chapter=fm_chapter.id and o.preface) AND origin=coalesce(%s::boolean,origin) AND n BETWEEN %s AND %s""",
             (book, params["origin"], params["start"], params.get("end") or 2147483647),
         ).fetchone()[0]
     else:
@@ -198,6 +199,10 @@ def control(db, book, id, action, renew=False):
         ).fetchone()
         if linked and linked[0]:
             batch.checkpoint(db, book, linked[0], "halt", 1)
+    if action=="cancel":
+        db.execute("""update fm_skill_version v set status='candidate' from fm_job j
+          where j.id=%s and j.kind='create' and j.params->>'task'='exercise' and j.book=v.book
+          and v.skill_id=j.params->>'skill_id' and v.version::text=j.params->>'version' and v.status='testing'""",(id,))
     db.execute("UPDATE fm_job SET status=%s,error='',changed=now() WHERE id=%s", (new, id))
     if new == "queued":
         db.execute("NOTIFY forge_queue")
@@ -261,8 +266,8 @@ def execute(db, job, stopping):
                 reading.run(db, book, progress)
             elif kind in ("refine","extract"):
                 params.update(chapter_work.settings(params))
-                done=max(0,total-len(chapter_work.todo(db,book,kind,params)))
-                if params["parallel"]==1 and params["pack"]==1 and not db.execute("select 1 from fm_unit where job=%s limit 1",(id,)).fetchone():
+                done=max(0,total-len(chapter_work.todo(db,book,kind,params,id)))
+                if not params.get("reread") and params["parallel"]==1 and params["pack"]==1 and not db.execute("select 1 from fm_unit where job=%s limit 1",(id,)).fetchone():
                     if kind=="refine":
                         atelier.refine(db,book,params["start"],params["end"],progress)
                     else:
@@ -280,6 +285,9 @@ def execute(db, job, stopping):
             elif kind in ("serial", "audition", "reconcile"):
                 hosted.execute(db, id, book, kind, params, progress)
         db.execute("UPDATE fm_job SET status='complete',done=total,changed=now() WHERE id=%s", (id,))
+        if kind=="create" and params.get("task")=="auto" and params.get("evolve","off")!="off":
+            import evolution
+            evolution.train_after_book(db,book,id)
     except Paused:
         db.rollback()
         db.execute("UPDATE fm_job SET status='paused',changed=now() WHERE id=%s", (id,))

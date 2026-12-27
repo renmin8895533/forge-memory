@@ -6,6 +6,7 @@ ASGI worker when using it. Unanswered prompts expire and are never logged.
 """
 
 import json
+import hashlib
 import os
 import re
 import secrets
@@ -382,6 +383,10 @@ def endpoint(role, task):
             max_tokens=task.max_tokens,
             response_format={"type": "json_object"},
         )
+    if responses and target.startswith("gpt-") and roster.SETTINGS.get().get("cache_prefix",True):
+        # Keep routing sticky for the same book and effort. Do not transmit book names.
+        scope=[(ACTIVE.get() or ("cli",))[0],task.model,role,task.settings.get("effort","")]
+        payload["prompt_cache_key"]="fm-"+hashlib.sha256(json.dumps(scope).encode()).hexdigest()[:32]
     if effort := task.settings.get("effort"):
         if responses:
             payload["reasoning"] = {"effort": "none" if effort == "off" else effort}
@@ -452,7 +457,7 @@ def chat(role, instruction, data, model=None):
         json.dumps(data, ensure_ascii=False, separators=(",", ":")),
         {"EXTRACT": 16000, "PLAN": 16000, "WRITE": 18000, "REVIEW": 18000}[roster.EXTRA.get(role, role)],
     )
-    roster.tune(task, role)
+    roster.tune(task, "EXTRACT" if role=="REFINE" and not selected().get(role) and not explicit else role)
     if "probe" in data:
         task.max_tokens = min(task.max_tokens, 1000)
     via_dsh = model in bridge_models()

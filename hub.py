@@ -90,7 +90,7 @@ def system(db, key, default):
     return row[0] if row else default
 
 
-def ops(db, book):
+def ops(db, book, offset=0):
     queue = [
         dict(
             id=i,
@@ -102,18 +102,24 @@ def ops(db, book):
             due=due.isoformat() if due else None,
             priority=p,
             error=e,
-            params=options if k in ("extract", "refine") else {},
+            params=options, elapsed_seconds=max(0, int(elapsed)),
         )
-        for i, b, k, s, d, t, due, p, e, options in db.execute("""SELECT id,book,kind,status,done,total,due,priority,error,
-       jsonb_strip_nulls(jsonb_build_object('parallel',params->'parallel','pack',params->'pack','gate',params->'gate','split_calls',params->'split_calls','last_split',params->'last_split')) FROM fm_job
+        for i, b, k, s, d, t, due, p, e, options, elapsed in db.execute("""SELECT id,book,kind,status,done,total,due,priority,error,
+       jsonb_strip_nulls(jsonb_build_object('task',params->'task','reread',params->'reread','parallel',params->'parallel','pack',params->'pack','gate',params->'gate','split_calls',params->'split_calls','last_split',params->'last_split')),
+       extract(epoch from (case when status in ('running','queued','pausing') then now() else changed end)-created) FROM fm_job
        ORDER BY (status in ('running','queued','pausing')) DESC,changed DESC limit 50""")
     ]
-    costs = [
-        dict(book=b, n=n, model=m, count=c, errors=f, tokens=t, unknown=u, amount=float(a or 0))
-        for b, n, m, c, f, t, u, a in db.execute("""SELECT book,chapter,model,count(*),count(*) filter(where outcome='failed'),
-        sum(input_tokens+output_tokens),count(*) filter(where amount is null),sum(amount)
-        FROM fm_calls GROUP BY book,chapter,model ORDER BY max(started) desc limit 80""")
-    ]
+    page_size=10
+    rows=db.execute("""SELECT book,chapter,model,count(*),count(*) filter(where outcome='failed'),
+        sum(input_tokens+output_tokens),count(*) filter(where amount is null),sum(amount),
+        sum(cache_hits),sum(input_tokens) filter(where cache_hits is not null),count(*) over()
+        FROM fm_calls GROUP BY book,chapter,model ORDER BY max(started) desc,max(id) desc limit %s offset %s""",
+        (page_size, offset)).fetchall()
+    if offset and not rows:
+        return ops(db,book)
+    costs=[dict(book=b,n=n,model=m,count=c,errors=f,tokens=t or 0,unknown=u,amount=float(a or 0),
+                cache_hits=hits,cache_input=inputs)
+           for b,n,m,c,f,t,u,a,hits,inputs,_ in rows]
     daily = db.execute(
         """select coalesce(sum(length(data->>'text')),0) from
           (select distinct on(lane,n) data from fm_leaf l join fm_lane b on l.lane=b.id where b.book=%s
@@ -124,7 +130,7 @@ def ops(db, book):
     memory = Path("/sys/fs/cgroup/memory.current")
     return dict(
         queue=queue,
-        costs=costs,
+        costs=costs, cost_total=rows[0][-1] if rows else 0, cost_offset=offset, cost_limit=page_size,
         daily=daily,
         threads=os.getenv("BGE_THREADS", "2"),
         memory=int(memory.read_text()) // 1048576 if memory.is_file() else None,
@@ -142,6 +148,19 @@ def ops(db, book):
 
 def dispatch(db, book, q):
     k = q.kind
+    if k=="directory" and q.action=="canvas":
+        origin=q.origin is not False
+        rows=db.execute("""with titles as (select c.n,coalesce(nullif(o.title,''),nullif(left(split_part(trim(c.body),chr(10),1),64),''),'第'||c.n||'章') title
+        from fm_chapter c left join fm_outline o on o.chapter=c.id where c.book=%s and c.origin=%s)
+        select n,title,count(*) over() from titles where strpos(title,%s)>0 order by n limit %s offset %s""",
+        (book,origin,q.query.strip(),q.limit,q.offset)).fetchall()
+        return dict(items=[dict(n=n,title=t) for n,t,_ in rows],total=rows[0][2] if rows else 0)
+    if k=="evolution":
+        import evolution
+        return evolution.view(db,book,q)
+    if k=="entity" and q.action in ("canvas","notebook"):
+        import entity
+        return entity.dashboard(db,book,q)
     if k=="rolling":
         import rolling
         if q.action=="canvas":return rolling.view(db,book,q if q.job else q.model_copy(update={'job':q.key}))
@@ -171,7 +190,7 @@ def dispatch(db, book, q):
         if k == "exams":
             return novel.exams(db, book, q.key)
         if k == "ops":
-            return ops(db, book)
+            return ops(db, book, q.offset)
         if k == "skills":
             return dict(items=skills(db))
         if k == "epub":

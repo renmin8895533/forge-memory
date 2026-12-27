@@ -4,6 +4,9 @@
 !provider_store.py
 !autowrite.py
 !rolling.py
+!craft.py
+!entity.py
+!evolution.py
 !passages.py
 !canon.py
 !chapter_work.py

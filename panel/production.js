@@ -330,12 +330,13 @@ export function production(ui) {
                 '检索与核对',
                 () => {
                   query = get('canon-q')
+                  ui.insights.remember('canon-q',query)
                   lane = get('canon-lane')
                   return move(1)
                 },
                 'primary',
                 'search',
-              ) + btn('重置', () => openMemory(), 'bare'),
+              ) + btn('人物与实体消歧',()=>ui.insights.identities('pending','',0,get('canon-lane')),'small','people')+btn('重置', () => openMemory(), 'bare'),
             ) +
             hint(
               '按原文和已保存的稿件核验。待核条目不会覆盖当前设定。点击修正或废弃可保留历史并阻止自动重开。',
@@ -357,7 +358,7 @@ export function production(ui) {
         stack(
           box(
             '剧情核对',
-            area('待检查片段', 'check-text', '', 30000) + btn('检查冲突', test, 'small') + riskList(rep),
+            '<div class="conflict-check">'+area('待检查片段', 'check-text', '', 30000) + wrap(btn('检查冲突', test, 'small')) + '</div>'+riskList(rep),
           ) +
             box(
               '长期未推进',
@@ -492,7 +493,7 @@ export function production(ui) {
       const mode = $('[name=book-mode]:checked', app).value,
         goal = get('auto-goal'),
         words = Number(get('auto-words'))
-      const fact = { words, flow: get('flow') }
+      const fact = { words, flow: get('flow'), evolve:get('evolve') }
       if (fact.flow==='rolling')fact.controls=planner.config()
       if (!goal) throw Error('写一句想让故事走向何处即可')
       if (!Number.isInteger(words) || words < 500 || words > 10000000)
@@ -511,6 +512,7 @@ export function production(ui) {
       confirmBox(
         '启动整本创作',
         (prev ? '保留前文约 ' + fmt(prev) + ' 字，计划续写约 ' + fmt(words - prev) + ' 字。' : '') +
+        (fact.evolve==='full'?'独立评审每章会额外调用多名编辑和主编，重要修订另作盲评。':'')+
         (fact.flow === 'rolling'
           ? '先拟全书总纲，等待你确认。后续逐卷规划，完卷后依据正文提案。将向规划模型发送必要前文，按实际用量计费。'
           : '以每章约 2300 字估计，约 ' +
@@ -554,6 +556,8 @@ export function production(ui) {
               'auto',
             ) +
             planner.settings() +
+            select('写作诊断与技能进化','evolve',[['balanced','均衡 · 随审稿收集九项证据'],['full','深入 · 六位编辑独立评阅与主编汇总'],['off','仅常规审稿 · 关闭学习']],'balanced')+
+            hint('独立评阅会增加调用。候选只在验证通过并启用后参与新稿。')+
             area('大致想要的结局或方向', 'auto-goal', '', 1600) +
             hint('例如，最后他救下整座城，却没有人记得他。其他交给模型。') +
             field(
@@ -577,7 +581,7 @@ export function production(ui) {
       box(
         '创作进度',
         '<div id="book-run-list" data-active="' + (running ? 'yes' : '') + '">' + cards(d) + '</div>',
-        btn('刷新', () => tick(true), 'small', 'refresh'),
+        wrap(btn('技能进化',()=>ui.insights.growth(),'small')+btn('刷新', () => tick(true), 'small', 'refresh')),
         'book',
       ) +
       '</div>'
