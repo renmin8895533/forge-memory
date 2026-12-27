@@ -1,11 +1,13 @@
 """Forked manuscripts and hold-out exams. Never write to source chapters."""
 
 import re, secrets
+import holdout
 from psycopg.types.json import Jsonb
 import model_router as models
 import roster, lens, lore
 
 MODES = {
+    "new":"原创新书",
     "continue": "原著续写",
     "rewrite": "全书重写",
     "parallel": "平行世界",
@@ -35,7 +37,7 @@ PROMPTS = {
     "PLAN": "担任剧情策划，衔接前文并尊重分叉边界。" + SKETCH,
     "SCENE": "将剧情拆成有环境阻力和信息差的动作节点。" + SKETCH,
     "WRITE": "担任正文作家，按创作模式和计划写完整中文小说正文。以场景推进，用人物行动呈现代价和选择。仿写只借叙事技巧，避免复用人物与原句。返回 {text:正文,memory:人物状态、知情、物品、战力、伏笔和因果变化摘要}。",
-    "REVIEW": "连续性编辑。检查人物知情、动机、物品消耗、力量边界和因果。返回 {text:逐处引用和修改建议}。",
+    "REVIEW": "连续性编辑。核对上一次到场的环境变化、已交付的物品和队友去向。指出依靠新证词直接解谜、跳过试探和验证的段落。检查人物知情、动机、物品消耗、力量边界和因果。返回 {text:逐处引用和修改建议}。",
     "STYLE": "文学编辑。审读声音、节奏、过度解释、机械排比和重复结构。返回 {text:逐处修改建议}。",
     "READER": "资深读者。标出期待建立、情绪兑现、弃读点与追读悬念。返回 {text:阅读感受与依据}。",
     "REVISE": "精修作家。只修有证据的问题，保留叙事意外与作者声音。返回 {text:修改后完整正文,memory:人物、知情、物品、战力、伏笔和因果变化摘要}。",
@@ -266,17 +268,23 @@ def get_exam(db, book, key):
 def public_exam(data):
     if data.get("ratings"):
         return data
-    return dict(entries=[dict(text=e["text"]) for e in data["entries"]], judged=bool(data.get("judge")))
+    result = dict(entries=[dict(text=e["text"]) for e in data["entries"]], judged=bool(data.get("judge")))
+    # Aggregate comparisons never contain the order or authors of anonymous drafts.
+    if data.get("comparison"):
+        result["comparison"] = data["comparison"]
+    return result
 
 
 def exams(db, book, key):
     results = []
     totals = {}
     for k, n, d in db.execute(
-        "select id,n,data-'entries' as base from fm_exam where book=%s order by created desc limit 100",
+        "select id,n,data-'entries'-'comparison' as base from fm_exam where book=%s order by created desc limit 100",
         (book,),
     ):
         results.append(dict(key=k, n=n, revealed=bool(d.get("ratings"))))
+        if d.get("caption"):
+            results[-1]["caption"] = d["caption"]
         if d.get("ratings"):
             for label, r in zip(d["labels"], d["ratings"]):
                 totals.setdefault(label, []).append(r["total"])
@@ -291,6 +299,7 @@ def exams(db, book, key):
 def prepare(db, book, p):
     kind = p["task"]
     n = p["n"]
+    if kind == "auto":return p["count"]
     if kind == "exam":
         if (
             n < 2
@@ -311,7 +320,7 @@ def prepare(db, book, p):
         if exam.get("judge"):
             raise ValueError("本轮已评")
         judge = models.choices(db, book).get("READER") or models.choices(db, book).get("REVIEW")
-        if not judge or judge in exam["labels"]:
+        if not judge or judge in {x.split(" · ")[0] for x in exam["labels"]}:
             raise ValueError("请另选不参加试写的读者评审模型")
         p["judge"] = judge
         return 1
@@ -354,6 +363,9 @@ def execute(db, book, job, p, progress):
     key = p["key"]
     n = p["n"]
     kind = p["task"]
+    if kind == "auto":
+        import autowrite
+        return autowrite.run(db,book,job,p,progress)
     old = {(i, k): v for i, k, v in db.execute("select n,stage,data from fm_step where job=%s", (job,))}
 
     def step(i, k, role, task, data, model=None):
@@ -390,14 +402,26 @@ def execute(db, book, job, p, progress):
         )
         return
     if kind == "exam":
-        context = dict(prefix=prefix(db, book, n), goal=p["goal"], target=p["target"] or 1800)
+        import json
+
+        context = json.loads(holdout.packet(db, book, n, with_callbacks=True))
+        if p.get("mode") == "memory":
+            context = holdout.dossiers(db,book,n,context)
+        context["共同要求"] = p["goal"]
+        if p["target"]:
+            context["目标字数"] = p["target"]
+        def packet_for(model):
+            if p.get("mode") not in ("", "auto"):return context
+            import autowrite
+            signal=context["衔接原文"][-1]+p["goal"]
+            return {**context,**autowrite.memory(db,book,n-1,model,"WRITE",signal)}
         entries = [
             step(
                 n,
                 str(i),
                 "WRITE",
-                "依据前文独立写下一章。禁止复述已知原作，允许合理的不同剧情。返回 {text:正文}。",
-                context,
+                holdout.INSTRUCTIONS,
+                packet_for(model),
                 model,
             )["text"]
             for i, model in enumerate(p["candidates"])
@@ -406,23 +430,12 @@ def execute(db, book, job, p, progress):
         items = list(zip(p["candidates"], entries)) + [("原著", source(db, book, n))]
         secrets.SystemRandom().shuffle(items)
 
-        # Strip chapter headings and normalize blank lines for all participants.
-        def blind_text(text):
-            lines = [s.strip() for s in text.splitlines() if s.strip()]
-            if (
-                len(lines) > 1
-                and re.match(r"^第[零〇一二三四五六七八九十百千万两0-9]+[章节回]", lines[0])
-                and len(lines[0]) < 90
-            ):
-                lines.pop(0)
-            return "\n\n".join(lines)
-
-        data = dict(entries=[dict(text=blind_text(t)) for _, t in items], labels=[a for a, _ in items])
+        data = dict(entries=[dict(text=holdout.anonymous(t)) for _, t in items], labels=[a for a, _ in items])
         db.execute("insert into fm_exam(id,book,n,data) values(%s,%s,%s,%s)", (job, book, n, Jsonb(data)))
         return
     if kind == "judge":
         exam = get_exam(db, book, key)
-        if p["judge"] in exam["labels"]:
+        if p["judge"] in {x.split(" · ")[0] for x in exam["labels"]}:
             raise ValueError("评审须独立")
         value = step(
             n,
@@ -486,6 +499,13 @@ def execute(db, book, job, p, progress):
                 packet = {k: v for k, v in context.items() if k not in ("REVIEW", "READER", "STYLE")}
             else:
                 packet = context
+            if cut and branch["mode"]=="continue":
+                import autowrite
+                mode=roster.SETTINGS.get().get("memory_mode","auto")
+                model=autowrite.available(models.selected(),role) or ""
+                signal=(context["original"][-1]["tail"] if context["original"] else "")+p["goal"]+context.get("PLAN",{}).get("text","")
+                packet={k:v for k,v in packet.items() if k!="facts"}
+                packet.update(autowrite.memory(db,book,cut,model,role,signal,mode))
             context[stage] = step(i, stage, role, PROMPTS[stage], packet)
         result = context.get("REVISE", context["WRITE"])
         value = dict(

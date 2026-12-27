@@ -14,10 +14,10 @@ $archive=Join-Path ([IO.Path]::GetTempPath()) $name
 Push-Location "$PSScriptRoot/.."
 try {
     $files=@('archive_pg.py','speed.py','textcore.py','native/textcore.rs','memory.py','vectors.py','bge.py','story.py','service.py',
-        'restore.py','hub.py','novel.py','roster.py','lens.py','vault.py','model_router.py','jobs.py','manuscript.py','lore.py','writing.py','batch.py','continuity.py',
+        'deploy/codex.yaml','autowrite.py','canon.py','cn_calendar.py','chapter_work.py','studio_policy.py','provider_store.py','codex_native.py','holdout.py','restore.py','hub.py','novel.py','roster.py','lens.py','vault.py','model_router.py','jobs.py','manuscript.py','lore.py','writing.py','batch.py','continuity.py',
         'agent_rpc.py','atelier.py','hosted.py','reading.py','dsh/setup_profile.py','dsh/install.py','dsh/connection.js',
         'dsh/forge-memory.js','dsh/forge-routes.js','dsh/memory-panel.js','dsh/memory-panel.css','dsh/runner.mjs',
-        'skills/forge-continuity/SKILL.md','skills/forge-review/SKILL.md',
+        'skills/forge-launch/SKILL.md','skills/forge-scene/SKILL.md','skills/forge-dialogue/SKILL.md','skills/forge-lineedit/SKILL.md','skills/forge-continuity/SKILL.md','skills/forge-review/SKILL.md',
         'skills/forge-deconstruct/SKILL.md',
         'skills/forge-style/SKILL.md',
         'skills/forge-character/SKILL.md',
@@ -32,7 +32,7 @@ try {
         'skills/forge-learn/SKILL.md',
         'compose.yaml','.dockerignore','deploy/Dockerfile','deploy/setup.sh','deploy/backup.sh','deploy/halfvec.sql',
         'deploy/verify.py','deploy/panel.yaml','deploy/nginx.conf','panel/server.py','panel/index.html',
-        'panel/workspace.js','panel/workspace.css','panel/app.js','panel/studio.js','panel/studio.css','panel/style.css','panel/river.svg','panel/mark.svg')
+        'panel/production.js','panel/providers.js','panel/workspace.js','panel/workspace.css','panel/app.js','panel/studio.js','panel/studio.css','panel/style.css','panel/river.svg','panel/mark.svg')
     tar.exe -cf $archive @files
     if ($LASTEXITCODE) {throw 'Package failed'}
     $sha=(Get-FileHash -Algorithm SHA256 -LiteralPath $archive).Hash.ToLowerInvariant()

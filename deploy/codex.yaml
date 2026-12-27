@@ -1,0 +1,29 @@
+# Optional. Only this isolated CLI runner sees the official Codex login directory.
+services:
+  codex:
+    image: forge-memory-api:latest
+    restart: unless-stopped
+    entrypoint: ["python","-B","/opt/codex_native.py"]
+    user: "0:0"
+    working_dir: /tmp
+    read_only: true
+    cap_drop: [ALL]
+    cap_add: [CHOWN]
+    security_opt: [no-new-privileges:true]
+    tmpfs:
+      - /tmp:size=192M,mode=1777
+    mem_limit: 1100m
+    cpus: 1.5
+    pids_limit: 200
+    environment:
+      HOME: /tmp
+      CODEX_HOME: /codex-home
+      FORGE_CODEX_SOCKET: /run/forge-cli/official.sock
+    volumes:
+      - ${CODEX_BIN:?Set CODEX_BIN}:/usr/local/bin/codex:ro
+      - ${CODEX_AUTH_HOME:?Set CODEX_AUTH_HOME}:/codex-home
+      - ./codex_native.py:/opt/codex_native.py:ro
+      - ../forge-state/projects/.codex-cli:/run/forge-cli
+    networks: [official]
+networks:
+  official: {}

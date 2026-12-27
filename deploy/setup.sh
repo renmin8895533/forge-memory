@@ -6,7 +6,9 @@ compose(){
 }
 compose version
 mkdir -p models books .forge-build ../forge-state/projects ../forge-state/secrets
-mkdir -p ../forge-state/recovery
+mkdir -p ../forge-state/managed ../forge-state/recovery
+chown 10001:10001 ../forge-state/managed
+chmod 700 ../forge-state/managed
 chown 10001:10001 ../forge-state/recovery
 chmod 700 ../forge-state/recovery
 chmod 700 ../forge-state ../forge-state/projects ../forge-state/secrets

@@ -9,7 +9,8 @@ const { buildStandaloneTools } = await import(url)
 try {
   const { call, tools } = await buildStandaloneTools(dir)
   assert(tools.some((t) => t.name === 'novel_memory'))
-  const book = process.argv[3] || '三国演义'
+  const [book, query, expected] = process.argv.slice(3)
+  assert(book && query && Number.isInteger(Number(expected)), '请提供书名、检索问题和预期章号')
   const { registerNovelSkill } = await import(
     pathToFileURL(resolve(process.argv[2], 'lib/skill-registration.js'))
   )
@@ -41,9 +42,9 @@ try {
   const card = JSON.parse((await call('novel_memory', { book, action: 'card' })).result)
   assert.equal(card.next, 1)
   const result = JSON.parse(
-    (await call('novel_memory', { action: 'recall', book, query: '张飞鞭打督邮' })).result,
+    (await call('novel_memory', { action: 'recall', book, query })).result,
   )
-  assert.equal(result.hits[0].chapter, 2)
+  assert.equal(result.hits[0].chapter, Number(expected))
   const scan = await call('novel_noai_scan', { text: result.hits[0].text })
   assert(Number.isFinite(scan.score))
   console.log('native recall + scan OK', scan.score)

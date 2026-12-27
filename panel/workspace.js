@@ -1,5 +1,9 @@
 // Authenticated workbench. Only the presentation preference persists on this device.
+import {production} from './production.js'
+import {providerManager} from './providers.js'
 export function workspace(ui) {
+  const manageProviders=providerManager(ui)
+  const prod=production(ui)
   const {
     $,
     app,
@@ -63,45 +67,8 @@ export function workspace(ui) {
     REVISE: '文字精修',
     CHIEF: '主编终审',
   }
-  const scopes = { book: '本书', genre: '同类型', all: '全书库' }
-  const stage = { ...roles, SCENE: '场景设计' }
-  let lane = '',
-    chapter = 1,
-    exam = '',
-    filters = {},
-    suggest = [],
-    working = new Map(),
-    ignored = new Set()
-  function reset() {
-    lane = exam = ''
-    chapter = 1
-    filters = {}
-    suggest = []
-    working.clear()
-    ignored.clear()
-  }
-  function stash() {
-    const root = $('#manuscript')
-    if (root && root.dataset.book === book() && root.dataset.idKey.startsWith(lane + ':')) {
-      const item = {
-        text: get('manuscript'),
-        plan: get('plot'),
-        memory: get('memory'),
-        rev: +root.dataset.rev,
-      }
-      if (root.dataset.dirty) working.set(root.dataset.idKey, item)
-    }
-  }
-  app.addEventListener('input', (ev) => {
-    const root = ev.target.closest('#manuscript')
-    if (root) root.dataset.dirty = '1'
-  })
-  window.addEventListener('beforeunload', (ev) => {
-    if ($('#manuscript')?.dataset.dirty || working.size) {
-      ev.preventDefault()
-      ev.returnValue = true
-    }
-  })
+  let filters={}
+  function reset(){filters={};prod.reset()}
   function task(kind, body, warning, finish) {
     const target = book()
     confirmBox('提交模型任务', warning + ' 将发送所需素材并消耗模型额度。', async () => {
@@ -123,15 +90,27 @@ export function workspace(ui) {
     a.click()
     setTimeout(() => URL.revokeObjectURL(url), 30000)
   }
+  let activeCatalog = {}
+  function levels(k) {
+    const available=activeCatalog[k]?.efforts
+    return [['','沿用模型配置'],...(available?.length?available:['off','none','minimal','low','medium','high','xhigh','max'])]
+  }
+  app.addEventListener('change',ev=>{
+    const target=ev.target
+    if(!Object.hasOwn(roles,target.name))return
+    const field=app.querySelector('[name="effort-'+target.name+'"]')
+    if(field)field.innerHTML=ui.opts(levels(target.value),'')
+  })
   async function models() {
     const d = await ask('models'),
       s = d.settings,
       c = d.catalog
+    activeCatalog = c
     const names = Object.keys(c)
     const labelFor = (k) => [c[k]?.display, c[k]?.label || k].filter(Boolean).join(' · ')
     const options = (keys) => keys.map((k) => [k, labelFor(k)])
     const route = (k) =>
-      d.server.includes(k)
+      d.official?.includes(k) ? (d.official_online?'N100 · 官方 OAuth':'N100 · CLI 离线') : d.server.includes(k)
         ? 'N100 直连'
         : d.bridge.includes(k)
           ? d.online.includes(k)
@@ -152,9 +131,7 @@ export function workspace(ui) {
     }
     const save = async () => {
       const routes = Object.fromEntries(Object.keys(roles).map((k) => [k, get(k)]))
-      routes.CANDIDATES = Array.from(app.querySelectorAll('[name=writer]:checked'), (x) => x.value)
-      if (routes.CANDIDATES.length === 1 || routes.CANDIDATES.length > 5)
-        throw Error('请选择 2 至 5 个候选，或清空以停用')
+      routes.CANDIDATES = d.selected.CANDIDATES
       const profiles = {},
         fallback = {}
       names.forEach((k, i) => {
@@ -170,6 +147,8 @@ export function workspace(ui) {
         routes,
         fact: {
           profiles,
+          role_efforts:Object.fromEntries(Object.keys(roles).filter(k=>get(k)&&get('effort-'+k)).map(k=>[k,{model:get(k),effort:get('effort-'+k)}])),
+          memory_mode:get('memory-mode'),cache_prefix:get('prefix-mode')==='on',
           fallback,
           daily: number('daily'),
           daily_cost: number('daily_cost'),
@@ -229,10 +208,14 @@ export function workspace(ui) {
       '<div class="savebar">' +
       split(hint('本书独立设置 · 密钥保留在服务端或 DSH'), btn('保存全部设置', save, 'primary', 'check')) +
       '</div>' +
+      box('上下文与用量',grid(select('前文记忆','memory-mode',[['auto','按需 · 策划详读，正文精选'],['excerpt','只用原文摘录'],['memory','全书记忆与精读']],s.memory_mode||'auto')+
+         select('输入缓存','prefix-mode',[['on','优先复用固定前缀'],['off','保持原顺序']],s.cache_prefix===false?'off':'on'))+
+         hint('按需模式让策划和审读查精读与历史，正文只取相关事实和原段。只用原文摘录会省去额外记忆包。全书记忆与精读会给正文更多背景。三种模式都保留人物、伏笔和设定冲突检查。'),
+         btn('峰谷提醒与缓存',prod.policyPanel,'small','time'))+
       box(
         '模型提供商',
         hint(
-          '展开模型可修改推理强度、上下文、温度、单价和备用通道。留空沿用默认参数，实际能力以提供商为准。',
+          '官方 OAuth 通道在 N100 上使用已登录的 Codex CLI，支持思考强度和本地上下文限制。CLI 自行控制温度、输出长度。其他通道参数依接口能力生效。',
         ) +
           many(
             Object.entries(providers),
@@ -240,7 +223,7 @@ export function workspace(ui) {
               row(split('<b>' + e(name) + '</b>', chip(keys.length + ' 个模型')) + many(keys, params)),
             '尚未同步模型',
           ),
-        chip(names.length + ' 个通道'),
+        wrap(chip(names.length + ' 个通道')+btn('管理提供商与密钥',manageProviders,'small','settings')),
         'db',
       ) +
       box(
@@ -249,6 +232,7 @@ export function workspace(ui) {
           many(Object.entries(roles), ([k, name]) =>
             stack(
               select(name, k, [['', '沿用默认或停用'], ...options(d.options[k])], d.selected[k]) +
+              select('角色思考档位','effort-'+k,levels(d.selected[k]),s.role_efforts?.[k]?.model&&s.role_efforts[k].model===d.selected[k]?s.role_efforts[k].effort:'')+
                 split(
                   hint(d.selected[k] ? route(d.selected[k]) : '未指定'),
                   btn('测试连接', () => probe(k), 'bare small'),
@@ -258,23 +242,6 @@ export function workspace(ui) {
         ),
         hint('测试单独计费'),
         'people',
-      ) +
-      box(
-        '盲评候选',
-        grid(
-          many(
-            d.options.WRITE,
-            (k) =>
-              '<label class="check"><input name="writer" type="checkbox" value="' +
-              e(k) +
-              '" ' +
-              (d.selected.CANDIDATES.includes(k) ? 'checked' : '') +
-              '>' +
-              e(labelFor(k)) +
-              '</label>',
-          ),
-        ),
-        hint('选 2–5 个，读者评审需独立'),
       ) +
       box(
         '预算与偏好',
@@ -397,12 +364,7 @@ export function workspace(ui) {
           grid(
             stack(
               box('匹配例段', many(x.samples, cite, '该条件下没有例段。'), chip(x.count + ' 处'), 'search') +
-                wrap(
-                  (pos ? btn('上一页', () => move(Math.max(0, pos - 12)), 'small', 'left') : '') +
-                    (pos + 12 < Math.max(x.count, x.cause_count)
-                      ? btn('下一页', () => move(pos + 12), 'small', 'arrow')
-                      : ''),
-                ),
+                ui.pageJump(1+Math.floor(pos/12),Math.ceil(Math.max(x.count,x.cause_count)/12),p=>move((p-1)*12)),
             ) +
               stack(
                 box(
@@ -457,533 +419,6 @@ export function workspace(ui) {
     )
   }
 
-  function fork(d) {
-    modal(
-      '创建独立分支',
-      stack(
-        field('名称', 'name', '', 'maxlength="64"') +
-          select('写作模式', 'mode', Object.entries(d.modes), 'continue') +
-          field('从原书第几章开始写', 'first', Math.max(1, status().source - offset() + 1), nums) +
-          hint(
-            '续写或平行世界只取分叉前的原文。重写、重构和精修还会取对应原章。仿写只取统计特征。分支稿与原书分开保存。',
-          ) +
-          btn(
-            '创建分支',
-            async () => {
-              const first = num('first')
-              if (!first) throw Error('请指定起章')
-              const out = await write('fork', {
-                mode: input('mode'),
-                query: input('name'),
-                start: ordinal(first),
-              })
-              stash()
-              lane = out.key
-              chapter = ordinal(first)
-              suggest = []
-              await navigate('branches')
-            },
-            'primary',
-            'plus',
-          ),
-      ),
-    )
-  }
-  function ruleEditor(t = '') {
-    modal(
-      '记录写作偏好',
-      stack(
-        area('编辑后确认，后续分支生成才会采用', 'rule', t, 300) +
-          select('适用范围', 'scope', Object.entries(scopes), 'book') +
-          hint('同类型偏好需要先在模型设置里填写作品类型。') +
-          btn(
-            '确认采用',
-            async () => {
-              await write('rule', { text: input('rule'), mode: input('scope') })
-              suggest = suggest.filter((x) => x !== t)
-              await refresh('已录入')
-            },
-            'primary',
-            'check',
-          ),
-      ),
-    )
-  }
-  function rules(d) {
-    return box(
-      '写作偏好' + (d.genre ? ' · ' + d.genre : ''),
-      hint('保存修改后，本地会根据前后差异提出建议。仅经你确认的规则才会生效。') +
-        many(suggest, (x) =>
-          row(
-            split(
-              hint('建议 · ' + x),
-              wrap(
-                btn('编辑采用', () => ruleEditor(x), 'small') +
-                  btn(
-                    '忽略',
-                    () => {
-                      suggest = suggest.filter((s) => s !== x)
-                      return navigate('branches', true)
-                    },
-                    'bare small',
-                  ),
-              ),
-            ),
-          ),
-        ) +
-        many(d.rules, (x) =>
-          row(
-            split(
-              wrap(chip(scopes[x.scope]) + e(x.rule)),
-              btn(
-                '移除',
-                () =>
-                  confirmBox('移除偏好', '会影响范围内的所有分支。', async () => {
-                    await write('rule', { op: 'remove', key: x.key })
-                    await refresh('已移除')
-                  }),
-                'bare small',
-              ),
-            ),
-          ),
-        ),
-      btn('添加', () => ruleEditor(), 'small', 'plus'),
-    )
-  }
-  function manuscript() {
-    return $('[name=manuscript]', app)
-  }
-  async function audit() {
-    const editor = manuscript(),
-      raw = editor.value
-    const lines = raw.split('\n'),
-      positions = lines.map((t, i) => (t.trim() ? i : null)).filter((i) => i !== null)
-    const report = await canvas('audit', { text: raw })
-    const show = (i, tip) => {
-      const source = lines[positions[i]].trim()
-      const key = lane + ':' + chapter + ':' + i + ':' + source
-      const options = report.alternatives.find((x) => x.value.source === source)?.value
-      const choose = (t) => {
-        if (!editor.isConnected || editor.value !== raw) throw Error('正文已变，请重新诊断')
-        lines[positions[i]] = t
-        if (lines.join('\n').length > 60000) throw Error('正文超过 6 万字')
-        editor.value = lines.join('\n')
-        editor.dispatchEvent(new Event('input', { bubbles: true }))
-        dialog.close()
-        editor.focus()
-        toast('已替换，可继续修改并保存新版本')
-      }
-      modal(
-        '逐段精修 · 第 ' + (i + 1) + ' 段',
-        stack(
-          note(tip) +
-            prose(source) +
-            (options
-              ? grid(
-                  box(
-                    '克制版',
-                    prose(options.a),
-                    btn('采用 A', () => choose(options.a), 'small'),
-                  ) +
-                    box(
-                      '场景版',
-                      prose(options.b),
-                      btn('采用 B', () => choose(options.b), 'small'),
-                    ),
-                )
-              : '') +
-            area('手动修订', 'patch', source, 6000) +
-            wrap(
-              btn('采用手改', () => choose(input('patch')), 'primary') +
-                btn('保留原段', () => {
-                  ignored.add(key)
-                  dialog.close()
-                  toast('本次保留原段')
-                }) +
-                btn(options ? '重新生成两版' : '模型精修两版', () =>
-                  task(
-                    'paragraph',
-                    { text: source, chapter, query: tip },
-                    '仅发送所选段落和精修目标。完成后重新打开逐段精修即可选稿。',
-                    () => toast('已提交，可在任务中心查看进度'),
-                  ),
-                ),
-            ),
-        ),
-        true,
-      )
-    }
-    const active = report.issues.filter(
-      (x) => !ignored.has(lane + ':' + chapter + ':' + x.index + ':' + lines[positions[x.index]].trim()),
-    )
-    modal(
-      '逐段精修',
-      stack(
-        hint('本地提示仅供编辑参考。确认替换后仍需保存正文。') +
-          wrap(
-            field('指定非空段号', 'paragraph', 1, nums) +
-              btn(
-                '查看段落',
-                () => {
-                  const i = num('paragraph') - 1
-                  if (positions[i] == null) throw Error('超出段落范围')
-                  show(i, '保留原意和叙述视角，修正不自然的节奏与措辞')
-                },
-                'small',
-              ),
-          ) +
-          many(
-            active,
-            (x) =>
-              row(
-                split(
-                  chip('段 ' + (x.index + 1) + ' · ' + x.label),
-                  btn('比较与修订', () => show(x.index, x.tip), 'small'),
-                ) +
-                  prose(x.excerpt) +
-                  hint(x.tip),
-              ),
-            '暂无未处理的规则提示。',
-          ),
-      ),
-      true,
-    )
-  }
-  async function branches() {
-    const [d, skills] = await Promise.all([canvas('branch', { key: lane, chapter }), canvas('skills')])
-    const change = (key, i) => {
-      stash()
-      lane = key
-      chapter = i
-      suggest = []
-      return navigate('branches')
-    }
-    const header = box(
-      '分支书架',
-      wrap(
-        many(
-          d.lanes,
-          (x) =>
-            btn(
-              x.name + ' · ' + d.modes[x.mode],
-              () => change(x.key, x.cut + 1),
-              lane === x.key ? 'primary small' : 'small',
-            ),
-          '创建分支后即可独立写作、精修或复盘历史版本。',
-        ),
-      ),
-      btn('新建分支', () => fork(d), 'small', 'plus'),
-      'nodes',
-    )
-    if (!lane) return header + rules(d)
-    const { n, leaf, chapters } = d
-    chapter = n
-    const id = lane + ':' + n,
-      cached = working.get(id)
-    const doc = cached || leaf
-    async function save(approved) {
-      const out = await write('save', {
-        key: d.lane.key,
-        chapter: n,
-        revision: doc.rev,
-        text: manuscript().value,
-        brief: get('plot'),
-        query: get('memory'),
-        fact: { approved },
-      })
-      working.delete(id)
-      delete $('#manuscript').dataset.dirty
-      suggest = out.suggest
-      await refresh('已保存第 ' + out.rev + ' 版')
-    }
-    const versions = folds(
-      '历史版本 · ' + d.versions.length,
-      many(
-        d.versions,
-        (x) =>
-          row(
-            split(
-              hint('v' + x.rev + ' · ' + x.date),
-              btn(
-                '查看',
-                async () => {
-                  const old = (await canvas('branch', { key: lane, chapter: n, revision: x.rev })).leaf
-                  modal(
-                    '历史稿 · v' + x.rev,
-                    stack(
-                      prose(old.plan) +
-                        prose(old.text) +
-                        note(old.memory) +
-                        btn(
-                          '载入编辑区',
-                          () => {
-                            for (const [k, v] of [
-                              ['manuscript', old.text],
-                              ['memory', old.memory],
-                              ['plot', old.plan],
-                            ])
-                              $('[name=' + k + ']', app).value = v
-                            $('#manuscript').dataset.dirty = '1'
-                            dialog.close()
-                          },
-                          'small',
-                        ),
-                    ),
-                    true,
-                  )
-                },
-                'bare small',
-              ),
-            ),
-          ),
-        '本章尚未保存。',
-      ),
-    )
-    const next = (chapters.at(-1)?.n || d.lane.cut) + 1
-    const openDraft = () => {
-      if ($('#manuscript').dataset.dirty || cached) throw Error('先保存手动修改，再生成新版本。')
-      const mode = get('pipeline'),
-        count = number('batch'),
-        steps = { eco: 2, fine: 5, max: 8 }[mode]
-      if (!Number.isInteger(count) || count < 1 || count > 50) throw Error('每批限 1–50 章')
-      task(
-        'draft',
-        {
-          chapter: n,
-          revision: leaf.rev,
-          key: lane,
-          mode,
-          count,
-          target: number('length'),
-          query: get('goal'),
-          basis: get('skill'),
-        },
-        '将按顺序生成 ' +
-          count +
-          ' 章草稿，共 ' +
-          steps * count +
-          ' 个模型步骤，重试或切换通道可能增加请求。原稿和历史版本保留。',
-      )
-    }
-    const editor = box(
-      label(n) + ' · ' + d.lane.name,
-      '<div id="manuscript" data-book="' +
-        e(book()) +
-        '" data-id-key="' +
-        id +
-        '" data-rev="' +
-        doc.rev +
-        '"' +
-        (cached ? ' data-dirty="1"' : '') +
-        ' class="stack">' +
-        (cached && cached.rev !== leaf.rev
-          ? err('服务端已有新版本。请复制你的修改，再丢弃暂存稿并合并。')
-          : '') +
-        area('本章计划', 'plot', doc.plan, 12000) +
-        area('正文', 'manuscript', doc.text, 60000) +
-        wrap(
-          btn('逐段精修', audit, 'small', 'review') +
-            btn('专注写作', () => $('#manuscript').classList.toggle('focus-write'), 'small', 'pen'),
-        ) +
-        area('分支记忆 · 人物、道具、认知和悬念', 'memory', doc.memory) +
-        wrap(
-          btn('保存草稿', () => save(false), 'primary', 'check') +
-            btn('确认定稿', () => save(true), '', 'book') +
-            btn(
-              '放弃修改',
-              () =>
-                confirmBox('放弃修改', '将重新载入本章已保存的最新版本。', () => {
-                  working.delete(id)
-                  delete $('#manuscript').dataset.dirty
-                  return navigate('branches', true)
-                }),
-              'bare small',
-            ),
-        ) +
-        '</div>' +
-        versions +
-        many(Object.entries(leaf.reviews || {}), ([k, t]) => folds(stage[k] || k, prose(t))),
-      chip('v' + leaf.rev + (leaf.approved ? ' · 定稿' : ' · 草稿')),
-      'pen',
-    )
-    const shelf = box(
-      '分支章节',
-      wrap(
-        many(chapters, (x) =>
-          btn(
-            label(x.n) + (x.approved ? ' ✓' : ''),
-            () => change(lane, x.n),
-            x.n === n ? 'primary small' : 'small',
-          ),
-        ) + btn(label(next), () => change(lane, next), 'small', 'plus'),
-      ),
-      btn('导出定稿', () => download(lane), 'bare small', 'out'),
-    )
-    return (
-      header +
-      shelf +
-      '<div class="columns">' +
-      editor +
-      stack(
-        box(
-          '生成新稿',
-          stack(
-            hint(
-              '原书分界 · ' +
-                (d.lane.cut ? label(d.lane.cut) : '开篇前') +
-                '。电脑关机后仅服务端直连模型可用。',
-            ) +
-              select(
-                '协作流程',
-                'pipeline',
-                [
-                  ['eco', '轻量 · 规划 / 写作'],
-                  ['fine', '精修 · 加审校、修订、终审'],
-                  ['max', '全流程 · 加分镜、风格、读者评审'],
-                ],
-                'eco',
-              ) +
-              select('专项技能', 'skill', [
-                ['', '不附加'],
-                ...skills.items
-                  .filter((x) => x.enabled)
-                  .map((x) => [x.name, x.name.replace('forge-', '') + ' · ' + x.description.split('。')[0]]),
-              ]) +
-              grid(
-                field('目标字数', 'length', 2000, nums + ' max="12000"') +
-                  field('连续章数', 'batch', 1, nums + ' max="50"'),
-              ) +
-              area('目标与约束', 'goal') +
-              wrap(
-                btn('提交生成', openDraft, 'primary', 'pen') +
-                  jump('models', '模型分工') +
-                  jump('ops', '任务状态'),
-              ),
-          ),
-        ) + rules(d),
-      ) +
-      '</div>'
-    )
-  }
-
-  async function exams() {
-    const x = await canvas('exams', { key: exam }),
-      a = x.exam,
-      weights = Object.entries(x.weights)
-    const item = x.items.find((o) => o.key === exam)
-    const head = grid(
-      box(
-        '留章试写',
-        stack(
-          hint('候选只读目标章之前的短片段。全部生成后加入原著，随机排序。提交个人评分后揭晓。') +
-            grid(
-              field('目标原书章号', 'exam-n', 2, nums) +
-                field('目标字数', 'exam-l', 1800, nums + ' max="12000"'),
-            ) +
-            field('共同要求 · 避免透露本章情节', 'exam-g', '', 'maxlength="2000"') +
-            wrap(
-              btn(
-                '创建盲评',
-                () =>
-                  task(
-                    'exam',
-                    { chapter: ordinal(number('exam-n')), target: number('exam-l'), query: get('exam-g') },
-                    '将发送前文给 2 至 5 个候选模型。',
-                  ),
-                'primary',
-                'pen',
-              ) + jump('models', '指定候选'),
-            ),
-        ),
-        '',
-        'review',
-      ) +
-        box(
-          '历次盲评',
-          wrap(
-            many(
-              x.items,
-              (v, i) =>
-                btn(
-                  label(v.n) + ' · ' + (v.revealed ? '已揭晓' : '待评分') + ' #' + (x.items.length - i),
-                  () => {
-                    exam = v.key
-                    return navigate('exams')
-                  },
-                  exam === v.key ? 'primary small' : 'small',
-                ),
-              '尚无完成的轮次。',
-            ),
-          ) +
-            many(
-              Object.entries(x.ranking).sort((a, b) => b[1] - a[1]),
-              ([k, v]) => row(split(e(k), chip('均分 ' + v))),
-            ),
-          jump('ops', '任务进度'),
-        ),
-    )
-    if (!a) return head
-    const fieldName = (i, j) => 'grade-' + i + '-' + j
-    const score = () => {
-      const ratings = a.entries.map((_, i) => weights.map((_, j) => number(fieldName(i, j))))
-      if (ratings.flat().some((n) => !Number.isInteger(n) || n < 1 || n > 10))
-        throw Error('请给每篇十个维度分别打 1–10 整数分')
-      confirmBox('揭晓', '本轮评分提交后将锁定。', async () => {
-        await write('score', { key: exam, fact: { ratings } })
-        await refresh('已揭晓本轮作者')
-      })
-    }
-    return (
-      head +
-      box(
-        label(item.n) + ' · ' + a.entries.length + ' 篇',
-        stack(
-          (a.ratings ? hint('得分按权重折合百分制。') : hint('按 1–10 分独立打分。括号内为权重。')) +
-            many(a.entries, ({ text }, i) =>
-              folds(
-                '稿件 ' +
-                  String.fromCharCode(65 + i) +
-                  (a.ratings
-                    ? '　' +
-                      a.labels[i] +
-                      ' · ' +
-                      a.ratings[i].total +
-                      ' 分' +
-                      (a.judge ? ' · 模型 ' + a.judge.scores[i].total + ' 分' : '')
-                    : ''),
-                stack(
-                  prose(text) +
-                    tri(
-                      many(weights, ([name, w], j) =>
-                        a.ratings
-                          ? hint(
-                              name +
-                                '　' +
-                                a.ratings[i].values[j] +
-                                (a.judge ? ' / ' + a.judge.scores[i].values[j] : ''),
-                            )
-                          : field(name + ' (' + w + '%)', fieldName(i, j), '', nums + ' max="10"'),
-                      ),
-                    ),
-                ),
-                i === 0,
-              ),
-            ) +
-            (a.judge ? note('读者评审 · ' + a.judge.note) : '') +
-            (!a.ratings ? btn('提交评分并揭晓', score, 'primary', 'check') : ''),
-        ),
-        a.judged || a.judge
-          ? chip('模型已评')
-          : btn(
-              '邀请独立评审',
-              () =>
-                task('judge', { key: exam, chapter: item.n }, '评审模型将收到匿名稿件，含原著答案及前文。'),
-              'small',
-              'people',
-            ),
-      )
-    )
-  }
   async function annotate(c, pos) {
     const data = { origin: c.origin, chapter: c.chapter, offset: pos }
     const existing = (await canvas('marks')).items.find(
@@ -1054,7 +489,7 @@ export function workspace(ui) {
     const x = await canvas('skills')
     return box(
       '写作技能库',
-      hint('展开查看具体工作方法。这里控制整台服务器的分支生成选项。DSH 和 Codex 各自管理本机技能。') +
+      hint('展开查看具体工作方法。这里控制整台服务器的自动创作选项。DSH 和 Codex 各自管理本机技能。') +
         grid(
           many(x.items, (v) =>
             row(
@@ -1112,7 +547,7 @@ export function workspace(ui) {
                     (['failed', 'paused'].includes(j.status)
                       ? btn(
                           '恢复',
-                          () =>
+                          () => ['extract','refine'].includes(j.kind)? ui.resumeAnalysis(j):
                             confirmBox('恢复任务', '将继续未完成步骤，模型任务可能产生费用。', async () => {
                               await ask('resume', { job: j.id, confirm: true })
                               await refresh('已恢复')
@@ -1258,5 +693,5 @@ export function workspace(ui) {
       el.innerHTML = queues(data)
     }
   }
-  return { models, branches, study, exams, skills, ops, marks, annotate, reset, stash, tick }
+  return { auto:prod.auto,autoTick:prod.tick, models, canon:prod.canon, study, skills, ops, marks, annotate, reset, tick }
 }

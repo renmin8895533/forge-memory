@@ -61,11 +61,9 @@ const pages = {
   timeline: ['剧情时间线', 'time'],
   threads: ['伏笔追踪', 'thread'],
   review: ['记忆校订', 'review'],
-  card: ['续写状态卡', 'card'],
-  desk: ['创作台', 'pen'],
-  branches: ['分支写作', 'nodes'],
-  exams: ['原著盲评', 'review'],
-  workshop: ['改写工坊', 'review'],
+  canon: ['全书动态记忆', 'nodes'],
+  auto: ['自动创作', 'pen'],
+  desk: ['DSH 创作台', 'pen'],
   writing: ['续写与盲测', 'pen'],
   models: ['模型与路由', 'settings'],
   skills: ['写作技能', 'card'],
@@ -270,10 +268,38 @@ async function rpc(path, data) {
   if (!r.ok) throw Error(reply.detail || '请求失败')
   return reply
 }
-const ask = (action, args = {}) => rpc('request', { ...args, action, book: book || '书库' })
+const ask = async (action, args = {}) => {
+  const selected=book||'书库'
+  if (args.confirm===true && ['probe','create_task','extract','refine','workshop','serial','audition','reconcile','resume'].includes(action)){
+    const result=await rpc('request',{action:'canvas',kind:'notices',book:selected,fact:{action,kind:args.kind,model:args.model,mode:args.mode,job:args.job,flow:args.fact?.flow,revise:args.revise,renew:args.renew}})
+    if(selected!==(book||'书库'))throw Error('书库已切换')
+    if(result.items.length&&!window.confirm('供应商时段提醒（北京时间）\n'+result.items.map(x=>x.alias+' · '+x.band).join('\n')+'\n后台连续任务可能跨时段，是否继续？'))throw Error('已取消本次调用')
+  }
+  return rpc('request',{...args,action,book:selected})
+}
+function pageJump(current,total,move){
+  const last=Math.max(1,total)
+  const n=Math.max(1,Math.min(current,last))
+  const goto=(p)=>{if(!Number.isInteger(p)||p<1||p>last)throw Error('请输入 1 至 '+last+' 的页码');if(p!==n)return move(p)}
+  const control=(name,p,cls)=>btn(name,()=>goto(p),'small '+cls)
+  return '<div class="page-jump" role="group" aria-label="页码导航">'+
+    (n>1?control('首页',1,'bare')+control('上一页',n-1,'page-back'):'')+
+    '<label>第 <input aria-label="跳转页码" type="number" inputmode="numeric" step="1" min="1" max="'+last+'" value="'+n+'"> / '+last+' 页</label>'+
+    btn('跳转',el=>goto(el.closest('.page-jump').querySelector('input').valueAsNumber),'small go-page')+
+    (n<last?control('下一页',n+1,'page-next')+control('末页',last,'bare'):'')+'</div>'
+}
+document.addEventListener('keydown',ev=>{
+ if(ev.defaultPrevented||ev.altKey||ev.ctrlKey||ev.metaKey||ev.isComposing)return
+ const own=ev.target.closest?.('.page-jump')
+ if(dialog.open&&!own)return
+ if(own&&ev.target.matches('input')&&ev.key==='Enter'){ev.preventDefault();own.querySelector('.go-page').click();return}
+ if(ev.target.closest?.('input,textarea,select,[contenteditable=true]'))return
+ const cls=['ArrowRight','PageDown'].includes(ev.key)?'.page-next':['ArrowLeft','PageUp'].includes(ev.key)?'.page-back':''
+ if(cls){const action=(own||$('.page-jump',app))?.querySelector(cls);if(action){ev.preventDefault();action.click()}}
+})
 const jobNames = {
   lens: '全书拆解',
-  create: '分支写作与评审',
+  create: '整本创作',
   import: '导入原著',
   index: '原文向量化',
   outline: '本地大纲提炼',
@@ -285,6 +311,7 @@ const jobNames = {
   reconcile: '同步定稿',
 }
 const ui = {
+  pageJump, opts, modelControls, modelOptions, resumeAnalysis, choose:changeBook,
   $,
   app,
   dialog,
@@ -384,7 +411,8 @@ async function start() {
   book = books[0]?.book || ''
   await navigate(book ? 'overview' : 'library')
 }
-async function changeBook(next) {
+async function changeBook(next,view='overview') {
+  if(view==='overview'&&books.find(b=>b.book===next)?.title)view='auto'
   clearBook()
   book = next
   cutoff = null
@@ -396,11 +424,11 @@ async function changeBook(next) {
   timelineFilter = ''
   focusName = ''
   if (!books.find((b) => b.book === next)) books.push({ book: next })
-  await navigate('overview')
+  await navigate(view)
 }
 function shell() {
   const toggle = () => $('aside').classList.toggle('open')
-  const group = { overview: '书房', graph: '故事记忆', card: '创作', models: '工作室' }
+  const group = { overview: '书房', graph: '故事记忆', auto: '创作', models: '工作室' }
   const links = Object.entries(pages)
     .filter(([k]) => k !== 'writing')
     .map(
@@ -419,7 +447,7 @@ function shell() {
     '</span>' +
     ico('down', 15) +
     '<select aria-label="切换书库" id="books">' +
-    opts([...books.map((b) => b.book), ['', '＋ 新建书库']], book) +
+    opts([...books.map((b) => b.title?[b.book,b.title]:b.book), ['', '＋ 新建书库']], book) +
     '</select></div><nav>' +
     links +
     '</nav><footer><div class="flex"><i class="dot"></i>N100 已连接</div>' +
@@ -471,7 +499,6 @@ async function navigate(next, preserve = false, back = false) {
     trail.push(page)
     if (trail.length > 60) trail.shift()
   }
-  space.stash()
   const id = ++rev,
     top = preserve ? window.scrollY : 0
   dialog.close()
@@ -479,13 +506,14 @@ async function navigate(next, preserve = false, back = false) {
   handlers.clear()
   page = next
   shell()
+  if(!book&&next==='auto'){content().innerHTML=await space.auto();return}
   if (!book) {
     content().innerHTML = box(
       '',
       empty(
         '创建第一本书',
         '选择 TXT 或 Markdown 稿件，先核对分章，再导入。',
-        btn('导入原著', openUpload, 'primary', 'upload'),
+        wrap(btn('自动开新书',()=>navigate('auto'),'primary','pen')+btn('导入原著', openUpload, '', 'upload')),
       ),
     )
     return
@@ -502,21 +530,19 @@ async function navigate(next, preserve = false, back = false) {
     overview,
     library,
     reading: studioUI.reading,
-    workshop: studioUI.workshop,
     desk: studioUI.desk,
     search,
     graph: characters,
     timeline,
     threads,
     review,
-    card,
+    canon:space.canon,
     writing,
+    auto:space.auto,
     models: space.models,
     study: space.study,
     skills: space.skills,
     ops: space.ops,
-    branches: space.branches,
-    exams: space.exams,
     marks: space.marks,
   }[next]
   const result = await render()
@@ -530,7 +556,7 @@ async function navigate(next, preserve = false, back = false) {
     }
   }
   if (page === 'graph' && $('#person')) $('#person').onchange = (ev) => use(() => choose(ev.target.value))
-  if (['overview', 'library', 'desk', 'workshop', 'reading', 'ops'].includes(page)) watch(id)
+  if (['overview', 'library', 'desk', 'reading', 'ops', 'auto'].includes(page)) watch(id)
 }
 async function refresh(msg) {
   dialog.close()
@@ -550,7 +576,7 @@ function network(g, who = '', offset = 0) {
     return empty(
       '还没有人物记录',
       '提取记忆后，人物和关系将在这里呈现。',
-      jump('library', '管理提取任务'),
+      jump('ops', '管理提取任务'),
       'nodes',
     )
   const main = names.includes(who) ? who : names[0]
@@ -683,7 +709,7 @@ async function overview() {
     ' 章　·　' +
     fmt(s.characters) +
     ' 字符</p>' +
-    wrap(jump('desk', '继续创作', 'primary', 'pen') + jump('card', '续写状态卡', '', 'card')) +
+    wrap(jump('auto', '自动创作', 'primary', 'pen') + jump('canon', '全书动态记忆', '', 'nodes')) +
     '</div></section>'
   const tiles = [
     ['已提取记忆', s.extracted, '章', 'scroll', 'timeline'],
@@ -719,8 +745,8 @@ async function overview() {
           '写作入口',
           wrap(
             jump('study', '拆解原著', 'small', 'book') +
-              jump('branches', '新开分支', 'small', 'pen') +
-              jump('exams', '对照盲评', 'small', 'review'),
+              jump('auto', '开书或续写', 'small', 'pen') +
+              jump('canon', '核对剧情', 'small', 'review'),
           ),
           '',
           'pen',
@@ -825,6 +851,7 @@ function jobsHtml(jobs) {
     btn(
       label,
       async () => {
+        if(action==='resume'&&['extract','refine'].includes(j.kind))return resumeAnalysis(j)
         const send = async () => {
           await ask(action, { job: j.id, ...(action === 'resume' ? { confirm: true, renew } : {}) })
           await refresh('已' + label)
@@ -878,6 +905,7 @@ function watch(id, delay = 6000) {
     if (id !== rev) return
     let next = 6000
     try {
+      if (page === 'auto') return await space.autoTick()
       if (page === 'ops') return await space.tick()
       const snapshot = await studioUI.update(() => id === rev)
       if (!snapshot || id !== rev || document.hidden || dialog.open) return
@@ -895,6 +923,23 @@ function watch(id, delay = 6000) {
       if (id === rev) watch(id, next)
     }
   }, delay)
+}
+function modelControls(defaults={},refine=false){
+ return stack(grid(field('并发请求数','workers',defaults.parallel||1,'type="number" min="1" max="8" step="1"')+
+  select('每次请求','pack',[[1,'单章 · 默认隔离'],[2,'合并 2 章 · 实验'],...(refine?[]:[[3,'合并 3 章 · 实验']])],defaults.pack||1))+
+  hint('并发 1 至 8，Codex 官方通道同时最多 4 个。合并可能遗漏细节，检测到跨章、漏章或引文异常会拆开重试并计费。长章自动拆分。'))
+}
+function modelOptions(){
+ const parallel=num('workers'),pack=num('pack')
+ if(!Number.isInteger(parallel)||parallel<1||parallel>8||![1,2,3].includes(pack))throw Error('请检查并发数和合并章数')
+ return {parallel,pack}
+}
+function resumeAnalysis(j){
+ modal('恢复'+jobNames[j.kind],stack(modelControls(j.params||{},j.kind==='refine')+note('跳过已完成的章节，优先复用已保存的结果，未完成部分按模型计费。')+btn('继续处理',async()=>{
+  const fact=modelOptions()
+  await ask('resume',{job:j.id,confirm:true,fact})
+  dialog.close();await refresh('任务已恢复')
+ },'primary')))
 }
 function extract() {
   modal(
@@ -918,6 +963,7 @@ function extract() {
         },
         'bare',
       ) +
+      modelControls()+
       err('所选正文会发送到当前提取模型。已完成章节会跳过，超长章节将拆分为多次付费请求。') +
       btn(
         '确认提取并计费',
@@ -934,7 +980,7 @@ function extract() {
           )
             throw Error('请选择书内的有效章号')
           await ask('extract', {
-            origin,
+            origin,fact:modelOptions(),
             start: origin ? studioUI.ordinal(start) : start,
             end: origin ? studioUI.ordinal(end) : end,
             confirm: true,
@@ -1048,7 +1094,7 @@ async function library() {
         .map((b) =>
           row(
             split(
-              btn(b.book, () => changeBook(b.book), 'bare', 'book'),
+              btn(b.title||b.book, () => changeBook(b.book), 'bare', 'book'),
               hint(fmt(b.source) + ' 篇原著 · ' + fmt(b.latest) + ' 章续作 · ' + fmt(b.characters) + ' 字符'),
             ),
           ),
@@ -1150,7 +1196,7 @@ async function search() {
             '',
             'q',
             keyword,
-            'maxlength="2000" aria-label="检索词" placeholder="如：是谁在华容道放走了曹操？"',
+            'maxlength="2000" aria-label="检索词" placeholder="如：谁捡走了渡口的旧钥匙？"',
           ).replace('<label>', '<label class="grow">') +
           btn('检索', doSearch, 'primary', 'search') +
           '</div><div class="formline">' +
@@ -1470,13 +1516,7 @@ async function timeline() {
     box(
       '',
       (d.items.map((x) => fact(x)).join('') || empty('暂时没有匹配的剧情')) +
-        split(
-          hint('第 ' + (tpage + 1) + ' / ' + Math.max(1, Math.ceil(d.total / limit)) + ' 页'),
-          wrap(
-            (tpage ? btn('上一页', () => go(tpage - 1)) : '') +
-              ((tpage + 1) * limit < d.total ? btn('下一页', () => go(tpage + 1)) : ''),
-          ),
-        ),
+        pageJump(tpage+1,Math.ceil(d.total/limit),n=>go(n-1)),
     )
   )
 }
@@ -1563,139 +1603,6 @@ async function review() {
       chip(d.items.length + ' 条'),
       'review',
     )
-  )
-}
-function ruleEditor() {
-  modal(
-    '添加作者约束',
-    select(
-      '类型',
-      'kind',
-      ['长期约束', '作者真相', '角色知情', '剧情承诺', '物资限制', '禁用表达'],
-      '长期约束',
-    ) +
-      field('对象或简称', 'subject', '', 'maxlength="80"') +
-      area('对后续写作的要求', 'detail', '', 400) +
-      grid(
-        field('生效章（续作）', 'start', status.latest + 1, numberAttrs) +
-          field('截止章或可揭晓章', 'due', '', numberAttrs),
-      ) +
-      field('禁止出现的准确短语（可选）', 'phrase', '', 'maxlength="80"') +
-      hint('“作者真相”在指定章前保密。只有作者真相与禁用表达支持逐字拦截。设定将参与规划和审稿。') +
-      btn(
-        '确认保存',
-        async () => {
-          const rule = {
-            kind: input('kind'),
-            start: num('start'),
-            due: num('due') || null,
-            subject: input('subject'),
-            detail: input('detail'),
-            phrase: input('phrase'),
-          }
-          await ask('rule', { rule })
-          await refresh('作者约束已保存')
-        },
-        'primary',
-      ),
-  )
-}
-async function card() {
-  const c = await ask('card')
-  return (
-    (c.unknown
-      ? err('还有 ' + c.unknown + ' 章尚未提取结构化记忆。人物知情和伏笔状态仅反映已校订、已提取的部分。')
-      : '') +
-    '<div class="columns">' +
-    stack(
-      box(
-        '续作第 ' + c.next + ' 章',
-        c.last
-          ? stack(
-              split(hint('承接上一章结尾'), ref(c.last)) + '<blockquote>' + e(c.last.tail) + '</blockquote>',
-            )
-          : hint('导入原著后在这里查看最后一章的结尾。'),
-        jump('writing', '准备续写', 'primary small', 'pen'),
-      ) +
-        box(
-          '作者约束与承诺',
-          c.active
-            .map((r) =>
-              row(
-                split(
-                  wrap(chip(r.kind) + '<b>' + e(r.subject) + '</b>'),
-                  chip(r.status, r.status === '已逾期' ? 'warn' : ''),
-                ) +
-                  '<p>' +
-                  e(r.detail) +
-                  '</p>' +
-                  split(
-                    hint(
-                      '续作第 ' +
-                        r.start +
-                        ' 章起' +
-                        (r.due ? ' · 第 ' + r.due + ' 章' + (r.kind === '作者真相' ? '可揭晓' : '到期') : ''),
-                    ),
-                    btn(
-                      '归档',
-                      () =>
-                        confirmBox('归档', '归档后本条约束不再参与写作。', async () => {
-                          await ask('archive_rule', { key: r.id })
-                          await refresh('已归档')
-                        }),
-                      'bare small',
-                    ),
-                  ),
-              ),
-            )
-            .join('') || hint('这里可设定不得改变的事实、角色知情边界、物资限制和待兑现的承诺。'),
-          btn('添加约束', ruleEditor, 'small', 'plus'),
-          'lock',
-        ) +
-        box(
-          '人物状态与知情',
-          c.people
-            .map(
-              (p) =>
-                '<details><summary>' +
-                e(p.name) +
-                '</summary>' +
-                [...Object.values(p.states), ...p.changes].map((r) => fact(r)).join('') +
-                '</details>',
-            )
-            .join('') || hint('尚未记录人物状态。'),
-        ),
-    ) +
-    stack(
-      box(
-        '待回收线索',
-        c.threads
-          .map((t) =>
-            row(
-              split('<b>' + e(t.name) + '</b>', chip(t.status)) +
-                hint('预计累计第 ' + t.due + ' 章') +
-                ref(t.latest),
-            ),
-          )
-          .join('') || hint('暂无未结线索'),
-        jump('threads', '全部'),
-        'thread',
-      ) +
-        box(
-          '八项审读',
-          wrap(c.review_axes.map((s) => chip(s)).join('')) +
-            hint('审稿模型按证据给出意见，不自动代替作者批准。'),
-        ) +
-        box(
-          '近期剧情',
-          c.recent
-            .slice(-4)
-            .reverse()
-            .map((r) => fact(r, false))
-            .join('') || hint('暂无剧情记录'),
-        ),
-    ) +
-    '</div>'
   )
 }
 async function trial(ticket) {
@@ -1790,7 +1697,7 @@ async function writing() {
     )
     .join('')
   return (
-    note('此处为 Windows 锻炉收件箱，须在电脑端审核。电脑关机时请用「N100 创作台」直接执行任务。') +
+    note('这里的请求需要在 Windows 端审核。电脑关机时，可在「自动创作」直接启动 N100 任务。') +
     grid(
       stack(
         box(
@@ -1807,7 +1714,7 @@ async function writing() {
                   btn('补录已存稿', () => send('sync'), 'bare'),
               ),
           ),
-          jump('card', '查看状态卡'),
+          jump('canon', '核对剧情'),
         ) +
           box(
             '续写批次',

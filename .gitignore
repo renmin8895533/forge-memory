@@ -25,6 +25,8 @@ forge-backups/
 *.pfx
 *.key
 *.onnx
+providers.json
+聊天备份/
 panel-login.json
 connection.json
 models.json

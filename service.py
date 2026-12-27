@@ -20,6 +20,7 @@ import continuity
 import hosted
 import hub, roster, vault
 import jobs
+import chapter_work
 import lore
 import manuscript
 import model_router as models
@@ -28,7 +29,7 @@ import speed
 import story
 import writing
 
-VERSION = "1.4.0"
+VERSION = "1.6.0"
 
 
 @asynccontextmanager
@@ -153,6 +154,9 @@ class Request(BaseModel):
         "ballot",
         "models",
         "configure",
+        "providers",
+        "provider_edit",
+        "provider_models",
         "probe",
         "card",
         "rule",
@@ -249,7 +253,14 @@ def handle(req: Request):
         if a in ("canvas", "notebook", "create_task"):
             return hub.dispatch(db, book, req)
         if a == "books":
-            return {"books": pg.catalogue(db)}
+            rows=pg.catalogue(db)
+            existing={v['book'] for v in rows}
+            for name,title,chapters,chars in db.execute("""select b.book,b.name,count(t.n),coalesce(sum(t.chars),0) from
+                (select distinct on(book) id,book,name from fm_lane where mode='new' order by book,created desc) b
+                left join lateral (select distinct on(n) n,length(regexp_replace(data->>'text','[[:space:]]','','g')) as chars
+                  from fm_leaf where lane=b.id order by n,rev desc) t on true group by b.book,b.name order by b.book"""):
+                if name not in existing:rows.append(dict(book=name,title=title,source=0,latest=chapters,characters=chars))
+            return {"books":rows}
         if a == "performance":
             speed.configure(db, req.mode)
             return speed.info(book)
@@ -269,7 +280,7 @@ def handle(req: Request):
                 db, book, a, dict(chapter=req.chapter, count=req.count, query=req.query, stamp=req.digest)
             )
         if a == "refine":
-            return jobs.enqueue(db, book, a, dict(start=req.start, end=req.end))
+            return jobs.enqueue(db, book, a, dict(start=req.start,end=req.end,**chapter_work.settings(req.fact)))
         if a == "workshop":
             return jobs.enqueue(
                 db,
@@ -328,7 +339,7 @@ def handle(req: Request):
                 jobs=jobs.list_jobs(db, book)[:5],
                 budget=models.budget(db),
                 bridge=models.relay.online(),
-                server=list(models.native_routes()),
+                server=models.server_models(),
             )
         if a == "chapter":
             return pg.chapter(db, book, req.origin is not False, req.chapter)
@@ -376,13 +387,16 @@ def handle(req: Request):
         if a == "jobs":
             return {"jobs": jobs.list_jobs(db, book)}
         if a in ("pause", "resume", "cancel"):
+            if a=="resume" and req.fact is not None:
+                db.execute("SELECT pg_advisory_xact_lock(hashtext(%s))",(book,))
+                db.execute("""update fm_job set params=params||%s where book=%s and id=%s and kind in ('extract','refine') and status in ('failed','paused')""",(Jsonb(chapter_work.settings(req.fact)),book,req.job))
             return jobs.control(db, book, req.job, a, req.renew)
         if a == "reading":
             return reading.page(db, book, req.start, req.limit, req.query)
         if a == "map":
             return reading.summary(db, book)
         if a in ("index", "extract", "outline"):
-            params = dict(origin=req.origin, start=req.start, end=req.end) if a == "extract" else {}
+            params = dict(origin=req.origin,start=req.start,end=req.end,**chapter_work.settings(req.fact)) if a == "extract" else {}
             return jobs.enqueue(db, book, a, params)
         if a == "card":
             return continuity.card(db, book)
@@ -442,6 +456,14 @@ def handle(req: Request):
                     (req.chapter, book, req.run),
                 )
             return batch.checkpoint(db, book, req.run, a, req.chapter, req.feedback, epoch=req.epoch)
+        if a in ("providers", "provider_edit", "provider_models"):
+            import provider_store
+            source = roster.original_bundle()
+            if a == "providers":
+                return provider_store.describe(source)
+            if a == "provider_models":
+                return provider_store.discover(source, req.key, req.fact)
+            return provider_store.update(db, source, req.key, req.op, req.fact)
         if a == "models":
             return models.info(db, book)
         if a == "configure":

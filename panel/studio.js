@@ -42,7 +42,6 @@ export function studio(ui) {
     nextChapter = 0,
     jumpTo = 0,
     historyPage = 0,
-    draft = null,
     copiedPlan = null,
     last = null
   const labels = {
@@ -57,7 +56,7 @@ export function studio(ui) {
   }
   const active = (j) => ['running', 'queued', 'pausing'].includes(j.status)
   const reset = () => {
-    report = last = draft = copiedPlan = null
+    report = last = copiedPlan = null
     at = 1
     previous = []
     needle = ''
@@ -211,7 +210,7 @@ export function studio(ui) {
       '<div id="all-progress" aria-live="polite">' + metrics() + '</div>',
       wrap(
         jump('reading', '阅读大纲', 'bare small', 'scroll') +
-          jump('library', '管理任务', 'bare small', 'arrow') +
+          jump('ops', '管理任务', 'bare small', 'arrow') +
           (report.performance?.presets ? btn('性能设置', performanceSettings, 'bare small') : ''),
       ),
       'db',
@@ -299,36 +298,25 @@ export function studio(ui) {
       (x ? '<details><summary>对照本地摘纲</summary>' + beats + '</details>' : beats || hint('待提炼')) +
       wrap(
         btn('阅读原文', () => reader({ origin: true, chapter: r.n }), 'small', 'book') +
-          (!x ? btn('精读本章', () => refine(r.n), 'small', 'scroll') : '') +
-          (!r.preface
-            ? btn(
-                '带入改写工坊',
-                () => {
-                  draft = { mode: 'rewrite', origin: true, start: r.n - offset() }
-                  return navigate('workshop')
-                },
-                'small',
-                'pen',
-              )
-            : ''),
+          (!x ? btn('精读本章', () => refine(r.n), 'small', 'scroll') : '') ,
       ) +
       '</section>'
     )
   }
   function refine(n) {
-    if (n) return submitReading(n, n)
+    if (n) return submitReading(n, n,{parallel:1,pack:1})
     modal(
       '模型精读',
       grid(
         field('起始章', 'read-start', Math.max(1, at - offset()), digits) +
           field('结束章', 'read-end', Math.max(1, at - offset()), digits),
       ) +
-        note('按原书章号，单次最多 50 章。已有精读的章节会跳过。') +
+        ui.modelControls({},true)+note('按原书章号，已有精读的章节会跳过。') +
         btn('核对范围', () => submitReading(ordinal(num('read-start')), ordinal(num('read-end'))), 'primary'),
     )
   }
-  function submitReading(a, b) {
-    if (!a || a > b || b > report.map.total || b - a >= 50) throw Error('请检查精读范围')
+  function submitReading(a, b, fact=ui.modelOptions()) {
+    if (!a || a > b || b > report.map.total || !Number.isInteger(a) || !Number.isInteger(b)) throw Error('请检查精读范围')
     const count = b - a + 1
     return confirmBox(
       '提交精读',
@@ -339,7 +327,7 @@ export function studio(ui) {
         ' 篇，重试会另计。' +
         notice(),
       async () => {
-        await ask('refine', { start: a, end: b, confirm: true })
+        await ask('refine', { start: a, end: b, fact, confirm: true })
         await refresh('已交给 N100，关闭页面后继续处理')
       },
     )
@@ -449,7 +437,7 @@ export function studio(ui) {
     )
     const fallback = at > ordinal(1) && !needle ? Math.max(ordinal(1), at - 6) : 0
     const before = previous.at(-1) || fallback
-    const pager = wrap(
+    const pager = !needle ? ui.pageJump(1+Math.floor(Math.max(0,at-ordinal(1))/6),Math.ceil(m.chapters/6),p=>readAt(ordinal(1)+(p-1)*6)) : wrap(
       (before ? btn('上一页', () => readAt(before, needle, -1), 'small', 'left') : '') +
         chip(page.items.length ? '本页 ' + page.items.length + ' 章' : '暂无结果') +
         (page.next ? btn('下一页', () => readAt(page.next, needle, 1), 'small', 'arrow') : ''),
@@ -550,15 +538,7 @@ export function studio(ui) {
               'primary small',
               'arrow',
             )
-          : btn(
-              '再改一版',
-              () => {
-                draft = { mode: 'polish', text: d.text }
-                return navigate('workshop')
-              },
-              'primary small',
-              'arrow',
-            )) +
+          : '') +
         (r.stage === 'revision' && previous
           ? btn(first ? '对照原始稿' : '对照初稿', () => compare(key, !first), 'small')
           : ''),
@@ -644,127 +624,6 @@ export function studio(ui) {
       'time',
     )
   const budgetBox = () => '<div class="budget" id="progress-count">' + e(notice()) + '</div>'
-  async function workshop() {
-    const form = draft || {}
-    draft = null
-    const args = () => {
-      const origin = get('material') === 'chapter'
-      const start = ordinal(val('ref-chapter'))
-      if (origin && (start <= offset() || start > report.map.total)) throw Error('请选择有效的参考章')
-      return {
-        mode: get('work-mode'),
-        origin,
-        start: origin ? start : 1,
-        text: get('work-text'),
-        query: get('work-goal'),
-        target: val('length'),
-        feedback: get('work-constraints'),
-        chapter: status().latest + 1,
-        revise: $('#second-pass').checked,
-      }
-    }
-    function run() {
-      const a = args()
-      if (!a.query) throw Error('请填写写作目标')
-      if (!a.text && !a.origin) throw Error('请粘贴稿件或选择本书章节')
-      if (a.mode === 'voice' && !a.origin) throw Error('请选择本书章节作为仿写参考')
-      confirmBox(
-        '开始' + labels[a.mode],
-        (a.origin
-          ? '将发送原著' + label(a.start) + '和填写的内容给所选模型。'
-          : '将发送你在这里填写的文字给所选模型。') +
-          (a.revise ? '分初稿、审校、精修三步，通常 3 次请求。' : '通常为 1 次请求。') +
-          '重试另计。' +
-          notice(),
-        async () => {
-          await ask('workshop', { ...a, confirm: true })
-          historyPage = 0
-          draft = { ...a, start: a.start - offset() }
-          await refresh('已交给 N100，稿件会保存到修订历史')
-        },
-      )
-    }
-    async function inspect() {
-      const a = args()
-      if (!a.text) throw Error('请先粘贴准备检查的文字')
-      const results = await ask('inspect', { text: a.text, mode: a.mode, origin: a.origin, start: a.start })
-      modal(
-        '本地诊断',
-        checks(results) +
-          hint('扫描分数越高，触发的模板化表达越多。重合率按连续 16 字统计，不用于判定作者身份。'),
-      )
-    }
-    const formHtml = stack(
-      grid(
-        select(
-          '处理方式',
-          'work-mode',
-          [
-            ['rewrite', '重写 · 改场面与叙事'],
-            ['voice', '仿写 · 新人物与事件'],
-            ['polish', '润色 · 保留作者声音'],
-          ],
-          form.mode || 'rewrite',
-        ) +
-          field(
-            '目标字数，留空时沿用素材长度',
-            'length',
-            form.target || '',
-            'type="number" max="12000" min="0"',
-          ),
-      ) +
-        grid(
-          select(
-            '参考资料',
-            'material',
-            [
-              ['none', '仅用粘贴稿'],
-              ['chapter', '带入本书章节'],
-            ],
-            form.origin ? 'chapter' : 'none',
-          ) + field('原书章号', 'ref-chapter', form.start || 1, digits),
-        ) +
-        area('稿件或新场景素材 · 选用原书重写时可留空', 'work-text', form.text || '', 18000) +
-        area('写作目标 · 视角、欲望、阻碍与转折', 'work-goal', form.query || '', 2000) +
-        area(
-          '保留项与禁区 · 人物知情边界、设定、不能泄露的事',
-          'work-constraints',
-          form.feedback || '',
-          1600,
-        ) +
-        '<label class="check"><input id="second-pass" type="checkbox" ' +
-        (form.revise ? 'checked' : '') +
-        '>增加独立审校与精修，保留初稿与修订意见</label>' +
-        budgetBox() +
-        wrap(
-          btn('开始创作', run, 'primary', 'pen') +
-            btn('本地诊断', inspect, '', 'review') +
-            btn(
-              '保存手稿',
-              () => editor('', get('work-text'), get('work-mode'), status().latest + 1),
-              '',
-              'book',
-            ),
-        ),
-    )
-    return (
-      '<div class="columns workshop">' +
-      stack(
-        box('改写工坊', formHtml, chip('独立版本'), 'pen') +
-          hint('所有稿件存为独立版本。章节定稿仍需在创作台批准细纲。'),
-      ) +
-      stack(
-        box(
-          '修订历史',
-          '<div id="versions">' + (await versions()) + '</div>',
-          btn('刷新', historyRefresh, 'bare small', 'refresh'),
-          'time',
-        ) + taskBox(),
-      ) +
-      '</div>'
-    )
-  }
-
   async function desk() {
     const chapter = nextChapter || status().latest + 1
     const state = await ask('desk', { chapter })
@@ -947,7 +806,7 @@ export function studio(ui) {
       stack(
         area('目标、冲突与边界', 'goal', '') +
           '<label class="check"><input type="checkbox" id="carry-last">起草时参考原著最后一章</label>' +
-          wrap(btn('起草细纲', generate, '', 'scroll') + jump('card', '检查连续性')) +
+          wrap(btn('起草细纲', generate, '', 'scroll') + jump('canon', '检查连续性')) +
           field('批量续写章数 · 逐章批准后可执行', 'quantity', 1, 'type="number" min="1" max="1000"') +
           budgetBox() +
           wrap(
@@ -986,7 +845,6 @@ export function studio(ui) {
   }
   return {
     reading,
-    workshop,
     desk,
     dashboard,
     update,

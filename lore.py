@@ -26,7 +26,7 @@ class Fact(BaseModel):
         "发展",
         "回收",
         "知情",
-        "物资",
+        "物资", "债务","能力","规则",
     ]
     subject: str = Field(min_length=1, max_length=80)
     detail: str = Field(min_length=1, max_length=300)
@@ -41,6 +41,20 @@ class Fact(BaseModel):
     value: str = Field(default="", max_length=120)
     due: int | None = Field(default=None, ge=1, le=1000000)
     time: str = Field(default="", max_length=100)
+    tick: int | None = None
+    quantity: int | None = None
+    pos: int | None = Field(default=None,ge=1)
+    owner: str = Field(default="",max_length=80)
+    location: str = Field(default="",max_length=120)
+    scope: str = Field(default="",max_length=80)
+    perspective: str = Field(default="",max_length=80)
+    confidence: str = Field(default="",max_length=40)
+    via: str = Field(default="",max_length=120)
+    condition: str = Field(default="",max_length=120)
+    reason: str = Field(default="",max_length=120)
+    consequence: str = Field(default="",max_length=120)
+    requires: str = Field(default="",max_length=120)
+    facet: str = Field(default="",max_length=60)
 
 
 def init(db):
@@ -66,6 +80,15 @@ def normalize(text):
 
 
 def recover_quote(quote, body):
+    if len(quote.splitlines()) != 1:
+        raise ValueError("引文必须来自同一段")
+    if quote in body:return quote
+    for line in body.splitlines():
+        try:return _in_line(quote,line)
+        except ValueError:pass
+    raise ValueError("引文未在本章找到或跨段")
+
+def _in_line(quote, body):
     if quote in body:
         return quote
     # Allow the model to change spaces, line wrapping and punctuation width only.

@@ -53,9 +53,11 @@ class ManuscriptTests(unittest.TestCase):
 class LoreTests(unittest.TestCase):
     def test_verbatim_recovery(self):
         f = lore.validated(
-            dict(kind="事件", subject="灯", detail="熄灭", quote="灯,灭了"), "忽然灯，\n灭了。"
+            dict(kind="事件", subject="灯", detail="熄灭", quote="灯,灭了"), "忽然灯， 灭了。"
         )
-        self.assertEqual(f["quote"], "灯，\n灭了")
+        self.assertEqual(f["quote"], "灯， 灭了")
+        with self.assertRaisesRegex(ValueError, "引文"):
+            lore.validated(f,"忽然灯，\n灭了。")
         with self.assertRaisesRegex(ValueError, "引文"):
             lore.validated({**f, "quote": "他点亮了灯"}, "灯，灭了")
 

@@ -18,6 +18,10 @@ if docker image inspect forge-memory-api:latest >/dev/null 2>&1; then
   docker tag forge-memory-api:latest "forge-memory-api:${dir##*/}"
 fi
 set -- service.tgz archive.dump
+if [ -f ../forge-state/managed/providers.json ]; then
+  tar -czf "$dir/managed.tgz" -C ../forge-state managed/providers.json
+  set -- "$@" managed.tgz
+fi
 if [ -d ../forge-state/projects ]; then
   tar -czf "$dir/projects.tgz" -C ../forge-state projects
   set -- "$@" projects.tgz

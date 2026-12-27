@@ -439,3 +439,34 @@ dialog.immersive {
 .night .entry {
   border-color: var(--line);
 }
+
+/* Model discovery stays in the provider dialog and never replaces local settings. */
+#model-picker[hidden],#more-models[hidden]{display:none}
+#model-status:not(:empty),#model-selection{font-size:13px;color:var(--muted);overflow-wrap:anywhere}
+#model-picker{display:grid;gap:12px;border:1px solid var(--line);border-radius:14px;padding:15px;background:var(--paper)}
+#model-results{display:grid;gap:2px;max-height:min(34vh,320px);overflow:auto;scrollbar-width:thin}
+#model-results .check{display:flex;align-items:center;gap:9px;font-size:14px;color:var(--ink);padding:9px 7px;border-radius:8px;cursor:pointer}
+#model-results .check:has(input:checked),#model-results .check:hover{background:var(--mist)}
+#model-results .check span{overflow-wrap:anywhere}
+#model-results .check input{flex:0 0 auto;width:16px;height:16px;accent-color:var(--forest)}
+#model-results .chip{margin-left:auto;flex-shrink:0}
+
+.page-jump,.page-jump label,.auto-choice{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+.page-jump{justify-content:flex-end;padding-top:12px;margin-top:10px;border-top:1px solid var(--line)}
+.page-jump label{flex-direction:row;color:var(--muted);font-size:14px}
+.page-jump input{width:6em;min-width:4em;text-align:center;font-variant-numeric:tabular-nums;padding:7px}
+.auto-top{padding:clamp(20px,3vw,40px);border-radius:20px;color:#fffef6;background:radial-gradient(ellipse at 90% 125%,#668467,transparent 44%),linear-gradient(125deg,#133d38,#236354);overflow:hidden}
+.auto-top>span{color:#f0d098;font-size:13px;letter-spacing:.2em}
+.auto-top h2{font:600 clamp(24px,3vw,36px)/1.5 'SimSun','Songti SC',serif;margin:10px 0;color:inherit}
+.auto-top p{color:#e4f2e8;max-width:600px;margin:0;line-height:1.85}
+.auto-grid{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);align-items:start;gap:18px}
+.auto-grid textarea{min-height:125px}
+.auto-grid .entry{overflow-wrap:anywhere}
+.auto-choice{background:var(--mist);border-radius:14px;padding:8px 12px;gap:16px}
+.auto-choice label{cursor:pointer}
+.auto-choice:has([value=new]:checked)~.auto-cut{display:none}
+.auto-cut summary{cursor:pointer;color:var(--muted)}
+.book-meter{height:10px;border:none;border-radius:12px;overflow:hidden;width:100%;accent-color:var(--forest)}
+.book-meter::-webkit-progress-bar{background:var(--mist)}
+.book-meter::-webkit-progress-value{background:#238371;border-radius:12px}
+@media(max-width:950px){.auto-grid{grid-template-columns:minmax(0,1fr)}.page-jump{justify-content:center;gap:6px}.page-jump input{width:5em}}

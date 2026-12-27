@@ -89,7 +89,7 @@ def forge_read(
     key: str = "",
     kind: str = "",
 ) -> dict:
-    """读取 N100。canvas 的 kind 可用 study（场景检索）、branch、marks、skills。books 列书，library 查进度，map 分组，reading 查章名和证据，recall 混合检索，chapter 读原文。原著编号包含卷首，先用 reading 核实 n。续作独立从 1 开始。"""
+    """读取 N100。canvas 的 kind 可用 study（场景检索）、canon（全书动态记忆与风险，key 可选手稿标识）、auto、marks、skills。books 列书，library 查进度，map 分组，reading 查章名和证据，recall 混合检索，chapter 读原文。原著编号包含卷首，先用 reading 核实 n。续作独立从 1 开始。"""
     return request(
         action,
         book,

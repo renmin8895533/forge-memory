@@ -48,8 +48,12 @@ def restore(manifest, projects, dsn):
                 "select tablename from pg_tables where schemaname='public' and left(tablename,3)='fm_'"
             )
         }
-        if tables != set(data["tables"]):
+        saved = set(data["tables"])
+        # The 1.4 container format predates projections and per-chapter checkpoints.
+        additions = {"fm_canon", "fm_projection", "fm_ruling", "fm_risk", "fm_unit"}
+        if saved != tables and saved != tables - additions:
             raise ValueError("snapshot and schema do not match")
+        tables = saved
         edges = db.execute("""select c.relname,p.relname from pg_constraint k
             join pg_class c on c.oid=k.conrelid join pg_class p on p.oid=k.confrelid
             where k.contype='f' and c.relnamespace='public'::regnamespace""").fetchall()
@@ -64,7 +68,14 @@ def restore(manifest, projects, dsn):
                   from information_schema.columns where table_schema='public' and table_name=%s order by ordinal_position""",
                     (name,),
                 ).fetchall()
-                if {k for k, _ in cols} != set(meta["columns"]):
+                expected = {k for k, _ in cols}
+                names = set(meta["columns"])
+                old_calls = name == "fm_calls" and names == expected - {
+                    "cache_hits",
+                    "tariff_band",
+                    "notice",
+                }
+                if len(names) != len(meta["columns"]) or (names != expected and not old_calls):
                     raise ValueError("column mismatch")
                 table = sql.Identifier("public", name)
                 stmt = sql.SQL("COPY {} ({}) FROM STDIN (FORMAT BINARY)").format(

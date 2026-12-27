@@ -4,6 +4,7 @@ import io, zipfile, base64, os, time, re, datetime, html
 from pathlib import Path
 from psycopg.types.json import Jsonb
 import jobs, novel, lens, vault, model_router, atelier
+import studio_policy as policy
 
 
 def init(db):
@@ -139,7 +140,23 @@ def ops(db, book):
 
 def dispatch(db, book, q):
     k = q.kind
+    if k=="canon":
+        import canon
+        if q.action=="canvas":return canon.dashboard(db,book,q)
+        if q.action=="notebook":return canon.decide(db,book,q.fact or {})
     if q.action == "canvas":
+        if k=="export_auto":
+            rows=db.execute("""select f.data->>'volume',f.data->>'title',f.data->>'text' from fm_leaf f
+              join fm_job j on j.id=f.data->>'job' where j.book=%s and j.id=%s and j.params->>'task'='auto' and f.n>=%s order by f.n limit %s""",(book,q.job,q.chapter,min(25,q.limit))).fetchall()
+            return dict(pages=[dict(volume=v,title=t,text=s) for v,t,s in rows])
+        if k=="manuscript":
+            import autowrite
+            return autowrite.manuscript(db,book,q)
+        if k=="tariffs":return policy.page(db,book)
+        if k=="notices":return {"items":policy.reminders(db,book,q.fact)}
+        if k=="auto":
+            import autowrite
+            return autowrite.status(db,book,q.key)
         if k == "study":
             return lens.study(db, book, q)
         if k == "branch":
@@ -178,6 +195,7 @@ def dispatch(db, book, q):
             )
         raise ValueError("未知页面")
     if q.action == "notebook":
+        if k=="tariffs":return policy.update(db,q.fact)
         if k in ("backup", "disabled", "limit"):
             value = q.index
             if k == "disabled":
@@ -218,6 +236,12 @@ def dispatch(db, book, q):
             return result
         return novel.edit(db, book, q)
     if q.action == "create_task":
+        if k=="pick":
+            import autowrite
+            return autowrite.choose(db,book,q)
+        if k=="auto":
+            import autowrite
+            return autowrite.start(db,book,q)
         payload = dict(
             task=k,
             n=q.chapter,

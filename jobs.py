@@ -14,6 +14,7 @@ import manuscript
 import model_router
 import reading
 import story
+import chapter_work
 
 
 def init(db):
@@ -35,6 +36,8 @@ def init(db):
         WHERE status IN ('queued','running','pausing');
     """)
 
+
+    chapter_work.init(db)
 
 def piece(db, book, id, index, count, text):
     if not text or not (0 <= index < count <= 60) or len(text) > 300000:
@@ -85,7 +88,7 @@ def list_jobs(db, book):
             params={
                 k: v
                 for k, v in params.items()
-                if k in ("origin", "start", "end", "chapter", "mode", "run", "ticket")
+                if k in ("origin", "start", "end", "chapter", "mode", "run", "ticket","task","parallel","pack","flow")
             },
         )
         for id, kind, status, done, total, error, changed, params, created in db.execute(
@@ -108,6 +111,8 @@ def enqueue(db, book, kind, params):
         if active[1:] == (kind, params):
             return dict(job=active[0])
         raise ValueError("本书已有运行中的任务")
+    if kind in ("extract","refine"):
+        params.update(chapter_work.settings(params))
     if kind == "import":
         report = manuscript.preview(uploaded(db, book, params["upload"]))
         if report["digest"] != params["digest"]:
@@ -126,9 +131,9 @@ def enqueue(db, book, kind, params):
     elif kind == "workshop":
         total = atelier.prepare(db, book, params)
     elif kind == "refine":
-        if not params["end"] or params["end"] - params["start"] >= 50:
-            raise ValueError("请限定单次精读为 1 至 50 章")
-        chapters = atelier.todo(db, book, **params)
+        if not params["end"] or params["end"]>db.execute("select coalesce(max(n),0) from fm_chapter where book=%s and origin",(book,)).fetchone()[0]:
+            raise ValueError("请限定为已导入的本书章节")
+        chapters = atelier.todo(db, book, params["start"],params["end"])
         if any(c[2] > 25000 for c in chapters):
             raise ValueError("含超长章，请拆分后精读")
         if not model_router.choices(db, book)["EXTRACT"]:
@@ -163,6 +168,7 @@ def control(db, book, id, action, renew=False):
     if action == "pause" and status in ("queued", "running", "pausing"):
         new = "paused" if status == "queued" else "pausing"
     elif action == "resume" and status in ("failed", "paused"):
+        if db.execute("""select 1 from fm_job j join fm_step s on s.job=j.id and s.stage='ideas' where j.id=%s and j.params->>'flow'='choose' and not j.params ? 'choice'""",(id,)).fetchone():raise ValueError("请先在自动创作中选择一个方案")
         if db.execute(
             """SELECT 1 FROM fm_job WHERE book=%s AND status IN ('queued','running','pausing')""", (book,)
         ).fetchone():
@@ -249,9 +255,16 @@ def execute(db, job, stopping):
             elif kind == "outline":
                 done = max(0, total - len(reading.pending(db, book)))
                 reading.run(db, book, progress)
-            elif kind == "refine":
-                done = max(0, total - len(atelier.todo(db, book, **params)))
-                atelier.refine(db, book, progress=progress, **params)
+            elif kind in ("refine","extract"):
+                params.update(chapter_work.settings(params))
+                done=max(0,total-len(chapter_work.todo(db,book,kind,params)))
+                if params["parallel"]==1 and params["pack"]==1 and not db.execute("select 1 from fm_unit where job=%s limit 1",(id,)).fetchone():
+                    if kind=="refine":
+                        atelier.refine(db,book,params["start"],params["end"],progress)
+                    else:
+                        story.extract_pending(db,book,origin=params.get("origin"),start=params["start"],end=params["end"],progress=progress)
+                else:
+                    chapter_work.run(db,book,id,kind,params,progress)
             elif kind == "lens":
                 done = max(0, total - len(lens.pending(db, book)))
                 lens.run(db, book, progress)
@@ -262,8 +275,6 @@ def execute(db, job, stopping):
                 atelier.execute(db, book, id, params, progress)
             elif kind in ("serial", "audition", "reconcile"):
                 hosted.execute(db, id, book, kind, params, progress)
-            elif kind == "extract":
-                story.extract_pending(db, book, progress=progress, **params)
         db.execute("UPDATE fm_job SET status='complete',done=total,changed=now() WHERE id=%s", (id,))
     except Paused:
         db.rollback()

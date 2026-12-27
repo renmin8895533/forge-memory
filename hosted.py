@@ -159,6 +159,6 @@ def report(db, book):
         runs=batch.rows(db, book)[:8],
         budget=models.budget(db),
         hosted=installed(),
-        server=list(models.native_routes()),
+        server=models.server_models(),
         bridge=models.relay.online(),
     )

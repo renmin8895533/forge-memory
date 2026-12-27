@@ -43,6 +43,7 @@ def init(db):
       chars integer NOT NULL, created_at timestamptz NOT NULL DEFAULT now());
     """)
     import atelier
+    import canon
     import continuity
     import jobs
     import hub
@@ -51,7 +52,7 @@ def init(db):
     import reading
     import writing
 
-    for module in (jobs, lore, model_router, writing, continuity, reading, atelier, hub):
+    for module in (jobs, lore, model_router, writing, continuity, reading, atelier, hub, canon):
         module.init(db)
 
 

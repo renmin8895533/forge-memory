@@ -1,6 +1,7 @@
 """Public model metadata, per-book overrides and accounting. No URL or secret in API results."""
 
 import os, json, math
+import studio_policy as policy
 from pathlib import Path
 from contextvars import ContextVar
 from psycopg.types.json import Jsonb
@@ -12,6 +13,11 @@ EFFORTS = ("off", "none", "minimal", "low", "medium", "high", "xhigh", "max")
 
 
 def bundle():
+    import provider_store
+    return provider_store.merged(original_bundle())
+
+
+def original_bundle():
     path = os.getenv("FORGE_NATIVE_ROUTES")
     if not path:
         return {}
@@ -31,6 +37,10 @@ def bundle():
 
 def init(db):
     db.execute("""
+    CREATE TABLE IF NOT EXISTS fm_system(name text primary key,value jsonb not null);
+    ALTER TABLE fm_calls ADD COLUMN IF NOT EXISTS cache_hits int;
+    ALTER TABLE fm_calls ADD COLUMN IF NOT EXISTS tariff_band text;
+    ALTER TABLE fm_calls ADD COLUMN IF NOT EXISTS notice boolean DEFAULT false;
     CREATE TABLE IF NOT EXISTS fm_options(book text primary key,data jsonb NOT NULL);
     ALTER TABLE fm_calls ADD COLUMN IF NOT EXISTS chapter int;
     ALTER TABLE fm_calls ADD COLUMN IF NOT EXISTS input_tokens int;
@@ -43,7 +53,8 @@ def init(db):
 
 def load(db, book):
     row = db.execute("SELECT data FROM fm_options WHERE book=%s", (book,)).fetchone()
-    return row[0] if row else {}
+    defaults=policy.setting(db).get("options", {})
+    return {**defaults, **(row[0] if row else {})}
 
 
 def public(db, book, names):
@@ -60,10 +71,23 @@ def public(db, book, names):
 
 
 def save(db, book, data, names):
-    if not isinstance(data, dict) or set(data) - {"profiles", "daily", "fallback", "daily_cost", "genre"}:
+    if not isinstance(data, dict) or set(data) - {"profiles", "daily", "fallback", "daily_cost", "genre", "role_efforts", "memory_mode", "cache_prefix"}:
         raise ValueError("设置字段无效")
-    result = load(db, book)
+    row=db.execute("select data from fm_options where book=%s",(book,)).fetchone()
+    result = row[0] if row else {}
     catalog = bundle().get("catalog", {})
+    if "role_efforts" in data:
+        roles=data["role_efforts"]
+        if not isinstance(roles,dict) or set(roles)-{"EXTRACT","PLAN","WRITE","REVIEW",*EXTRA}:raise ValueError("未知角色")
+        for v in roles.values():
+            if not isinstance(v,dict) or set(v)!={"model","effort"} or not isinstance(v["model"],str) or v["model"] not in names or v["effort"] not in EFFORTS or v["effort"] not in (catalog.get(v["model"],{}).get("efforts") or EFFORTS):raise ValueError("角色思考档位不受支持")
+        result["role_efforts"]=roles
+    if "memory_mode" in data:
+        if data["memory_mode"] not in ("auto","excerpt","memory"):raise ValueError("未知记忆策略")
+        result["memory_mode"]=data["memory_mode"]
+    if "cache_prefix" in data:
+        if type(data["cache_prefix"])!=bool:raise ValueError("缓存设置无效")
+        result["cache_prefix"]=data["cache_prefix"]
     if not isinstance(data.get("profiles", {}), dict):
         raise ValueError("参数须为对象")
     for name, params in data.get("profiles", {}).items():
@@ -124,10 +148,11 @@ def save(db, book, data, names):
     )
 
 
-def tune(task):
+def tune(task, role=None):
     profile = SETTINGS.get().get("profiles", {}).get(task.model, {})
     meta = bundle().get("catalog", {}).get(task.model, {})
-    task.settings = profile
+    specific=SETTINGS.get().get('role_efforts',{}).get(role,{})
+    task.settings = {**profile,'effort':specific['effort']} if specific.get('model')==task.model else profile
     context = profile.get("context") or meta.get("context")
     output = profile.get("output") or task.max_tokens
     if meta.get("output"):
