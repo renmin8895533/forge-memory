@@ -431,6 +431,8 @@ def project(items, now=None):
             x["ambiguity"] = True
         x["entity_id"] = ident(key, k if k in ("伏笔", "债务", "物品", "地点", "规则") else "角色")
         x["names"] = list(dict.fromkeys([name, *names[key]]))
+        if len(aliases[name])>1:
+            x["ambiguous_name"]=name
         if x.get("rejected"):
             x["validity"] = "驳回"
             continue
@@ -556,10 +558,14 @@ def risk(x):
     if x["validity"] not in ("当前", "待核", "变更待核"):
         return ""
     k, s = x["domain"], x["state"]
+    if x.get("ambiguous_name"):
+        return "同名对象，请先区分别名和身份，禁止将一人状态套给另一人"
     if x["validity"] != "当前":
         return "候选变更未经确认，保守处理，禁止据此恢复或重开" if s in HIGH else "待核实，不作为既定事实"
     if k == "伏笔" and s in CLOSED:
         return "禁止自动回收或再次揭示"
+    if k=="生命" and s=="假死":
+        return "并非真死，公开露面需交代伪装如何解除及在场者是否知情"
     if k == "生命" and s in ABSENT:
         return "不可无过渡出场，须核对身份、时间及重返条件"
     if k == "知情":
@@ -610,31 +616,10 @@ def report(db, book, cut, signal, lane="", upto=0, *, now=None, hybrid=True, ite
                 if not any(x["n"] == n and x["pos"] == pos for x in sources):
                     sources.append(dict(n=n, pos=pos, quote=t[:480], channels=["首次提及"]))
     if lane and upto:
-        terms = list(dict.fromkeys(words + re.findall(r"[\u4e00-\u9fff]{2,4}", signal[:80])))[:20]
-        if terms:
-            for n, body in db.execute(
-                """select distinct on(n) n,data->>'text' from fm_leaf where lane=%s and n<=%s order by n,rev desc""",
-                (lane, upto),
-            ):
-                best = max(
-                    (
-                        (sum(w in line for w in terms), i, line)
-                        for i, line in enumerate(paragraphs(body), 1)
-                    ),
-                    default=(0, 0, ""),
-                )
-                if best[0]:
-                    sources.append(
-                        dict(
-                            n=n,
-                            pos=best[1],
-                            quote=best[2][:240],
-                            channels=["手稿"],
-                            lane=lane,
-                            score=best[0],
-                        )
-                    )
-        sources = sources[:12] + sorted(sources[12:], key=lambda r: -r.get("score", 0))[:5]
+        import passages
+        draft=passages.recall(db,lane,upto,signal,words)
+        # Reserve slots for both corpora. Never label draft evidence as original.
+        sources=[v for pair in zip(sources[:3],draft[:3]) for v in pair]+sources[min(3,len(draft)):]+draft[min(3,len(sources)):5]
     reached = set(words)
     for r in sources:
         for x in items:
@@ -764,9 +749,8 @@ def inspect(items, text, changes=()):
         if not risk(x):
             continue
         for name in x.get("names", [x["subject"]]):
-            if name not in text:
+            if name not in text or name==x.get("ambiguous_name"):
                 continue
-            re.escape(name)
             for i, line in enumerate(lines, 1):
                 if name not in line:
                     continue
@@ -775,6 +759,8 @@ def inspect(items, text, changes=()):
                         "回忆|想起|梦见|画像|遗像|当年|假如|如果|生前|幻觉|没能|并未|不可能|不曾|未曾|不能|不会|没有|不知|从未|拒绝|怀疑|传闻|听说|据说",
                         part,
                     ):
+                        continue
+                    if s=="假死" and re.search(r"揭穿假死|已识破.{0,8}假死|解除伪装|摘下假面|撕下假面|坦白假死|假死真相.{0,4}公开",part):
                         continue
                     action = part.split(name, 1)[1][:23]
                     bad = ""
@@ -840,6 +826,8 @@ def inspect(items, text, changes=()):
             continue
         for x in items:
             if x["validity"] != "当前" or y["subject"] not in x["names"]:
+                continue
+            if x.get("ambiguous_name")==y["subject"] and not y.get("identity"):
                 continue
             if x.get("identity") and y.get("identity") and x["identity"] != y["identity"]:
                 continue

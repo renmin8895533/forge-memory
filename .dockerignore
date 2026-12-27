@@ -3,6 +3,8 @@
 !speed.py
 !provider_store.py
 !autowrite.py
+!rolling.py
+!passages.py
 !canon.py
 !chapter_work.py
 !cn_calendar.py

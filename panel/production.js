@@ -1,5 +1,7 @@
 // Persistent book jobs. The form keeps user input while the progress area refreshes.
+import { rollingStudio } from './rolling.js'
 export function production(ui) {
+  const planner=rollingStudio(ui)
   const {
     $,
     app,
@@ -427,6 +429,7 @@ export function production(ui) {
           ) +
           (j.error ? note(j.error) : '') +
           wrap(
+            (j.rolling ? btn((j.rolling.waiting?'待确认 · ':'查看规划 · ')+(j.rolling.label||'总纲'),()=>planner.open(j),'small primary','book'):'') +
             (choose ? btn('选择故事大纲', () => ideas(j), 'small primary', 'book') : '') +
               (j.done ? btn('导出整稿', () => exportText(j), 'small', 'out') : '') +
               (j.detail.chapter && !choose && j.status !== 'complete'
@@ -457,7 +460,7 @@ export function production(ui) {
                 : '') +
               (['queued', 'running'].includes(j.status) ? action('pause', '暂停') : '') +
               (['failed', 'paused'].includes(j.status)
-                ? (choose ? '' : action('resume', '恢复')) + action('cancel', '取消任务')
+                ? (choose || j.rolling?.waiting ? '' : action('resume', '恢复')) + action('cancel', '取消任务')
                 : '') +
               jump('ops', '任务详情', 'bare small'),
           ),
@@ -490,6 +493,7 @@ export function production(ui) {
         goal = get('auto-goal'),
         words = Number(get('auto-words'))
       const fact = { words, flow: get('flow') }
+      if (fact.flow==='rolling')fact.controls=planner.config()
       if (!goal) throw Error('写一句想让故事走向何处即可')
       if (!Number.isInteger(words) || words < 500 || words > 10000000)
         throw Error('全本目标在 500 到 1000 万字符之间')
@@ -507,8 +511,8 @@ export function production(ui) {
       confirmBox(
         '启动整本创作',
         (prev ? '保留前文约 ' + fmt(prev) + ' 字，计划续写约 ' + fmt(words - prev) + ' 字。' : '') +
-        (fact.flow === 'choose'
-          ? '本次只生成备选大纲，完成后暂停。选定方案才继续自动创作和审读。将向规划模型发送必要前文，按实际用量计费。'
+        (fact.flow === 'rolling'
+          ? '先拟全书总纲，等待你确认。后续逐卷规划，完卷后依据正文提案。将向规划模型发送必要前文，按实际用量计费。'
           : '以每章约 2300 字估计，约 ' +
               rough +
               ' 章，约 ' +
@@ -521,7 +525,7 @@ export function production(ui) {
           const res = await ask('create_task', { kind: 'auto', mode, query: goal, fact, confirm: true })
           if (res.book !== before) await ui.choose(res.book, 'auto')
           else await navigate('auto')
-          toast(fact.flow === 'choose' ? '正在构思备选大纲' : '模型正在规划卷数和章数')
+          toast(fact.flow === 'rolling' ? '正在拟定全书总纲' : '模型正在规划卷数和章数')
         },
       )
     }
@@ -545,10 +549,11 @@ export function production(ui) {
               'flow',
               [
                 ['auto', '全自动 · 从构思写到结局'],
-                ['choose', '先选大纲 · 选定后自动精修与写作'],
+                ['rolling', '总纲统筹 · 分卷滚动规划'],
               ],
               'auto',
             ) +
+            planner.settings() +
             area('大致想要的结局或方向', 'auto-goal', '', 1600) +
             hint('例如，最后他救下整座城，却没有人记得他。其他交给模型。') +
             field(

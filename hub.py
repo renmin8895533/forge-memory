@@ -105,7 +105,7 @@ def ops(db, book):
             params=options if k in ("extract", "refine") else {},
         )
         for i, b, k, s, d, t, due, p, e, options in db.execute("""SELECT id,book,kind,status,done,total,due,priority,error,
-       jsonb_strip_nulls(jsonb_build_object('parallel',params->'parallel','pack',params->'pack')) FROM fm_job
+       jsonb_strip_nulls(jsonb_build_object('parallel',params->'parallel','pack',params->'pack','gate',params->'gate','split_calls',params->'split_calls','last_split',params->'last_split')) FROM fm_job
        ORDER BY (status in ('running','queued','pausing')) DESC,changed DESC limit 50""")
     ]
     costs = [
@@ -142,14 +142,19 @@ def ops(db, book):
 
 def dispatch(db, book, q):
     k = q.kind
+    if k=="rolling":
+        import rolling
+        if q.action=="canvas":return rolling.view(db,book,q if q.job else q.model_copy(update={'job':q.key}))
+        if q.action=="create_task":return rolling.action(db,book,q)
+        raise ValueError("请在规划工作台操作")
     if k=="canon":
         import canon
         if q.action=="canvas":return canon.dashboard(db,book,q)
         if q.action=="notebook":return canon.decide(db,book,q.fact or {})
     if q.action == "canvas":
         if k=="export_auto":
-            rows=db.execute("""select f.data->>'volume',f.data->>'title',f.data->>'text' from fm_leaf f
-              join fm_job j on j.id=f.data->>'job' where j.book=%s and j.id=%s and j.params->>'task'='auto' and f.n>=%s order by f.n limit %s""",(book,q.job,q.chapter,min(25,q.limit))).fetchall()
+            rows=db.execute("""select distinct on(f.n) f.data->>'volume',f.data->>'title',f.data->>'text' from fm_leaf f
+              join fm_job j on f.lane=j.params->>'key' where j.book=%s and j.id=%s and j.params->>'task'='auto' and f.n>=%s order by f.n,f.rev desc limit %s""",(book,q.job,q.chapter,min(25,q.limit))).fetchall()
             return dict(pages=[dict(volume=v,title=t,text=s) for v,t,s in rows])
         if k=="manuscript":
             import autowrite

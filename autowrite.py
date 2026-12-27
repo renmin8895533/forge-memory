@@ -11,6 +11,7 @@ import canon
 import holdout
 import model_router as models
 import novel
+import rolling
 import roster
 
 BLOCK = 12
@@ -74,7 +75,7 @@ def start(db, book, q):
     goal = novel.clean(q.query, 1600)
     config = q.fact or {}
     flow = config.get("flow", "auto")
-    if flow not in ("auto", "choose"):
+    if flow not in ("auto", "choose","rolling"):
         raise ValueError("未知创作方式")
     total = config.get("words")
     if type(total) != int or not 500 <= total <= 10000000:
@@ -127,6 +128,7 @@ def start(db, book, q):
         task="auto",
         mode=q.mode,
         flow=flow,
+        controls=rolling.controls(config.get("controls",{})) if flow=="rolling" else {},
         key=key,
         n=cut + 1,
         goal=goal,
@@ -168,6 +170,7 @@ def status(db, book, job=""):
                 options=ideas[0]["options"] if ideas and "choice" not in p else [],
                 volumes=p.get("volumes", []),
                 key=p["key"],
+                rolling=rolling.summary(db,ident) if p.get("flow")=="rolling" else None,
                 goal=p["goal"],
                 name=name,
                 status=state,
@@ -367,7 +370,7 @@ def run(db, book, job, p, progress):
         from fm_leaf where lane=%s order by n,rev desc""",
         (key,),
     ).fetchall()
-    if any(n != start + i or rev != 1 or j != job for i, (n, rev, j, w) in enumerate(history)):
+    if any(n != start + i or rev != p.get('revisions',{}).get(str(n),1) or j != job for i, (n, rev, j, w) in enumerate(history)):
         raise ValueError("检测到手稿独立修改，已停止，保留原稿")
     written = sum(x[3] for x in history)
     done = len(history)
@@ -388,8 +391,14 @@ def run(db, book, job, p, progress):
         ).fetchone()[0]
 
     version = epoch()
-    if p.get("epoch", version) != version or src != p["source"]:
+    changed=p.get("epoch", version) != version or src != p["source"]
+    if changed:
         archive_steps(db, job, chapter)
+        if p.get('flow')!='rolling':
+            archive_steps(db,job,0,['project'] + (['ideas'] if 'choice' not in p else []))
+        if p.get("volumes") and done<p["count"]:
+            group=start+segment(p["volumes"],done)["本组序号"][0]-1
+            if group<chapter:archive_steps(db,job,group,["volume"])
     p.update(epoch=version, source=src)
 
     def persist():
@@ -438,8 +447,10 @@ def run(db, book, job, p, progress):
             packet = canon.redact(packet, state_rows, pov)
         db.commit()
         response = check(stage, models.chat(role, instructions(stage, skill), packet))
+        if epoch()!=version:raise ValueError('生成期间设定已更新，请恢复后重新核对')
         if stage == "project":
             shape(response, p)
+        response['_epoch']=version
         db.execute("insert into fm_step values(%s,%s,%s,%s)", (job, n, k, Jsonb(response)))
         progress(done)
         return response
@@ -457,9 +468,25 @@ def run(db, book, job, p, progress):
             state("pick")
             raise jobs.Paused()
         contract["作者选案"] = opts[p["choice"]]
-    master = step("project", "PLAN", {"合同": contract, "original": raw}, number=0)
-    volumes = shape(master, p)
+    runner=None
+    if p.get("flow")=="rolling":
+        runner=rolling.Runner(db,job,book,p,done,progress,epoch)
+        if not runner.prepare(changed):return
+        approved=runner.s["accepted"]
+        master=approved["master"]
+        volumes=rolling.volumes(runner.s,p)
+        contract["作者控制"]=p["controls"]
+        contract["总纲分级说明"]="锁定项不得改写。可调和开放项是规划，不是事实，未写章节不能提前发生。"
+    else:
+        prior=history[-1][0] if done else 0
+        if done:
+            contract['保留已写章数']=done
+            contract['已写事实']=novel.long_memory(db,key,prior+1,signal)
+            contract['重排边界']='总章数含已写章节，保留已写部分，不得回写，必须保留未完成篇幅。'
+        master = step("project", "PLAN", {"合同": contract, "original": raw}, number=0)
+        volumes = shape(master, p)
     count = sum(v["chapters"] for v in volumes)
+    if done>count:raise ValueError('新计划不能缩减已写章节')
     p.update(volumes=volumes, count=count)
     persist()
     contract["计划章数"] = count
@@ -476,8 +503,8 @@ def run(db, book, job, p, progress):
         reports.clear()
         target = max(500, min(5500, round((p["remaining"] - written) / (count - i))))
         recent = db.execute(
-            """select n,data->>'memory',data->>'threads',right(data->>'text',1200)
-              from fm_leaf where lane=%s and n<%s order by n desc limit 8""",
+            """select distinct on(n) n,data->>'memory',data->>'threads',right(data->>'text',1200)
+              from fm_leaf where lane=%s and n<%s order by n desc,rev desc limit 8""",
             (key, chapter),
         ).fetchall()
         last = list(reversed([r if j < 2 else (*r[:3], "") for j, r in enumerate(recent)]))
@@ -496,10 +523,15 @@ def run(db, book, job, p, progress):
             else {"原著语体样本，不作当下剧情": "".join(raw.get("衔接原文", []))[-1000:]}
             if cut
             else {},
-            "branch": last,
-            "persistent": novel.long_memory(db, key, chapter, signal),
+            "branch": [[n,tail] for n,_,_,tail in last if tail] if mode=="excerpt" else last,
+            "persistent": [] if mode=="excerpt" else novel.long_memory(db, key, chapter, signal),
         }
-        vol = step("volume", "PLAN", common, number=start + span["本组序号"][0] - 1)
+        if runner:
+            detail=approved["detail"]
+            vol={k:v for k,v in detail.items() if k not in ("chapters","checks","风险")}
+            vol["承接"]=approved.get("assess",{}).get("report",{}).get("遗留问题","")
+        else:
+            vol = step("volume", "PLAN", common, number=start + span["本组序号"][0] - 1)
         common.update(
             outline=vol,
             本章任务={
@@ -509,7 +541,12 @@ def run(db, book, job, p, progress):
                 "剩余篇幅": p["remaining"] - written,
             },
         )
-        plan = step("plan", "PLAN", common)
+        if runner:
+            outline=detail["chapters"][i-runner.s["first"]]
+            plan=dict(text=rolling.plain(outline),pov=outline["pov"],time=outline["time"])
+            db.execute("insert into fm_step values(%s,%s,'plan',%s) on conflict do nothing",(job,chapter,Jsonb(plan)))
+        else:
+            plan = step("plan", "PLAN", common)
         pov = plan.get("pov", "")
         signal += " " + plan["text"][:1300]
         state("risk")
@@ -592,3 +629,4 @@ def run(db, book, job, p, progress):
         written += size(value["text"])
         done = i + 1
         state("saved")
+        if runner:runner.saved(done)

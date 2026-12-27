@@ -598,6 +598,13 @@ function FmLibrary(p) {
             fmBtn(
               '提取记忆',
               () => {
+                if(!open){
+                  const key=s.pending_extract?.source?'source':s.pending_extract?.new?'new':scope
+                  const first=String(s.pending_extract?.[key]?.first||1)
+                  setScope(key)
+                  setStart(first)
+                  setEnd(first)
+                }
                 setOpen(!open)
                 setConfirm(false)
               },
@@ -617,8 +624,9 @@ function FmLibrary(p) {
                     scope,
                     (v) => {
                       setScope(v)
-                      setStart('1')
-                      setEnd('1')
+                      const first=String(s.pending_extract?.[v]?.first||1)
+                      setStart(first)
+                      setEnd(first)
                       setConfirm(false)
                     },
                     fmScope.slice(1),

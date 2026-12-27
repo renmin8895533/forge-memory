@@ -54,6 +54,8 @@ def init(db):
 
     for module in (jobs, lore, model_router, writing, continuity, reading, atelier, hub, canon):
         module.init(db)
+    import passages
+    passages.init(db)
 
 
 def latest(db, book):
@@ -220,7 +222,16 @@ def status(db, book):
       FROM ch""",
         (book,),
     ).fetchone()
+    # Locate holes, including imports with a preface and a non-contiguous extraction history.
+    pending = {}
+    for origin, first, last, count in db.execute(
+        """select c.origin,min(c.n),max(c.n),count(*) from fm_chapter c
+        left join fm_outline o on o.chapter=c.id where c.book=%s and c.facts is null
+        and (not c.origin or not coalesce(o.preface,false)) group by c.origin""",(book,)
+    ):
+        pending["source" if origin else "new"]=dict(first=first,last=last,count=count)
     return dict(
+        pending_extract=pending,
         source=source,
         latest=latest_n,
         characters=chars,

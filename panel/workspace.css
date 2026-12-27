@@ -459,6 +459,23 @@ dialog.immersive {
 .auto-top>span{color:#f0d098;font-size:13px;letter-spacing:.2em}
 .auto-top h2{font:600 clamp(24px,3vw,36px)/1.5 'SimSun','Songti SC',serif;margin:10px 0;color:inherit}
 .auto-top p{color:#e4f2e8;max-width:600px;margin:0;line-height:1.85}
+.rolling-controls{display:none}
+.stack:has(select[name=flow] option[value=rolling]:checked)>.rolling-controls{display:block}
+.roll-sheet,.roll-group,.roll-fold{min-width:0;overflow-wrap:anywhere}
+.roll-sheet summary,.rolling-controls summary{cursor:pointer;font-weight:600;padding:12px 0}
+.roll-fold{border:1px solid #82998547;border-radius:12px;padding:0 14px}
+.roll-fold[open]{padding-bottom:14px}
+.roll-fold+.roll-fold{margin-top:8px}
+.roll-sheet textarea{min-height:5em;resize:vertical;line-height:1.65}
+.roll-sheet textarea[name=chapter-edit]{min-height:42vh}
+.roll-value{white-space:pre-wrap;line-height:1.8}
+.roll-value b{display:block;color:#408673}
+.roll-value del{display:block;opacity:.63}
+.roll-compare{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(205px,100%),1fr));gap:12px;margin-block:14px}
+.roll-compare article{padding:12px;border:1px solid #82998547;border-radius:12px}
+.roll-cols{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(160px,100%),1fr));gap:12px}
+.roll-cols label,.roll-cols input{min-width:0;width:100%}
+@media(max-width:600px){.roll-fold{padding-inline:8px}}
 .auto-grid{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);align-items:start;gap:18px}
 .auto-grid textarea{min-height:125px}
 .auto-grid .entry{overflow-wrap:anywhere}

@@ -37,7 +37,9 @@ def settings(fact):
 
 def todo(db, book, kind, p):
     if kind == "refine":
-        return [(cid, n, True) for cid, n, _ in atelier.todo(db, book, p["start"], p["end"])]
+        return [
+            (cid, n, True) for cid, n, _ in atelier.todo(db, book, p["start"], p["end"])
+        ]
     return db.execute(
         """select id,n,origin from fm_chapter where book=%s and origin=coalesce(%s::boolean,origin)
  and n between %s and %s and facts is null order by origin desc,n""",
@@ -69,7 +71,7 @@ def source(unit):
     return d["text"] if "text" in d else "\n".join(d["paragraphs"].values())
 
 
-def isolate(kind, group, answer):
+def align(kind, group, answer):
     records = answer.get("chapters", [])
     if (
         not isinstance(records, list)
@@ -80,56 +82,43 @@ def isolate(kind, group, answer):
     lookup = {r["n"]: r.get("result") for r in records}
     if set(lookup) != {u["n"] for u in group}:
         raise ValueError("批次丢章或重复")
-    checked = []
-    for u in group:
-        d = check(kind, u, lookup[u["n"]], True)
-        own = source(u)
-        reported = json.dumps(d, ensure_ascii=False)
-        # Cross-check unique identifiers, named objects, and verbatim leakage beyond citations.
-        for v in group:
-            if v is u:
-                continue
-            other = source(v)
-            tags = [
-                z.get(k)
-                for z in lookup[v["n"]].get("facts", [])
-                if isinstance(z, dict)
-                for k in ("subject", "target")
-            ]
-            tags += [other[i : i + 8] for i in range(0, len(other) - 7, 2)]
-            if any(
-                isinstance(t, str) and len(t) >= 2 and t in other and t not in own and t in reported
-                for t in tags
-            ):
-                raise ValueError("检测到跨章借用")
-        checked.append(d)
-    return checked
+    return lookup
 
 
-def issue(job, kind, group):
-    ins = story.PROMPT if kind == "extract" else atelier.CLOSE
-    roster.CHAPTER.set(group[0]["n"])
-    if len(group) == 1:
-        answer = models.chat("EXTRACT", ins, group[0]["payload"])
-        checked = [check(kind, group[0], answer)]
-    else:
-        try:
-            answer = models.chat(
-                "EXTRACT", ins + BATCH, {"chapters": [dict(n=u["n"], **u["payload"]) for u in group]}
-            )
-            checked = isolate(kind, group, answer)
-        except (ValueError, KeyError, TypeError, AttributeError, models.ModelError) as exc:
-            if isinstance(exc, models.ModelError) and not re.search("JSON|格式|上下文", str(exc)):
-                raise
-            for u in group:
-                with pg.connect() as db:
-                    if (
-                        db.execute("select status from fm_job where id=%s", (job,)).fetchone()[0]
-                        != "running"
-                    ):
-                        return
-                issue(job, kind, [u])
-            return
+def independent(kind, group, lookup, u):
+    d = check(kind, u, lookup[u["n"]], True)
+    own = source(u)
+    reported = json.dumps(d, ensure_ascii=False)
+    # Cross-check unique identifiers, named objects, and verbatim leakage beyond citations.
+    for v in group:
+        if v is u:
+            continue
+        other = source(v)
+        tags = [
+            z.get(k)
+            for z in lookup[v["n"]].get("facts", [])
+            if isinstance(z, dict)
+            for k in ("subject", "target")
+        ]
+        tags += [other[i : i + 8] for i in range(0, len(other) - 7, 2)]
+        if any(
+            isinstance(t, str)
+            and len(t) >= 2
+            and t in other
+            and t not in own
+            and t in reported
+            for t in tags
+        ):
+            raise ValueError("检测到跨章借用")
+    return d
+
+
+def isolate(kind, group, answer):
+    lookup = align(kind, group, answer)
+    return [independent(kind, group, lookup, u) for u in group]
+
+
+def save_units(job, group, checked):
     with pg.connect() as db:
         for u, data in zip(group, checked):
             db.execute(
@@ -145,25 +134,91 @@ def issue(job, kind, group):
             )
 
 
+def issue(job, kind, group):
+    ins = story.PROMPT if kind == "extract" else atelier.CLOSE
+    roster.CHAPTER.set(group[0]["n"])
+    if len(group) == 1:
+        answer = models.chat("EXTRACT", ins, group[0]["payload"])
+        return save_units(job, group, [check(kind, group[0], answer)])
+    retry = []
+    try:
+        answer = models.chat(
+            "EXTRACT",
+            ins + BATCH,
+            {"chapters": [dict(n=u["n"], **u["payload"]) for u in group]},
+        )
+        lookup = align(kind, group, answer)
+    except (ValueError, KeyError, TypeError, AttributeError, models.ModelError) as exc:
+        if isinstance(exc, models.ModelError) and not re.search(
+            "JSON|格式|上下文", str(exc)
+        ):
+            raise
+        retry = [(u, "整批未对齐或输出截断") for u in group]
+    else:
+        ok, checked = [], []
+        for u in group:
+            try:
+                result = independent(kind, group, lookup, u)
+            except (ValueError, KeyError, TypeError, AttributeError):
+                retry.append((u, "单章格式、引文或来源核验失败"))
+            else:
+                ok.append(u)
+                checked.append(result)
+        if ok:
+            save_units(job, ok, checked)
+    for u, reason in retry:
+        with pg.connect() as db:
+            updated = db.execute(
+                """update fm_job set params=params||jsonb_build_object(
+                'split_calls',coalesce((params->>'split_calls')::int,0)+1,
+                'last_split',%s::text) where id=%s and status='running' returning id""",
+                (f"序号 {u['n']} · {reason}", job),
+            ).fetchone()
+            if not updated:
+                return
+            db.execute(
+                """insert into fm_step values(%s,%s,%s,%s) on conflict do nothing""",
+                (
+                    job,
+                    u["n"],
+                    "split-" + str(u["cid"]) + "-" + str(u["part"]),
+                    Jsonb(dict(reason=reason)),
+                ),
+            )
+        issue(job, kind, [u])
+
+
 def units(db, book, job, kind, scope):
     out = []
     for cid, n, origin in scope:
         if kind == "refine":
             payloads = [dict(paragraphs=dict(atelier.excerpt(db, book, n)))]
         else:
-            body = db.execute("select body from fm_chapter where id=%s", (cid,)).fetchone()[0]
+            body = db.execute(
+                "select body from fm_chapter where id=%s", (cid,)
+            ).fetchone()[0]
             before = story._snapshot(db, book, origin, n)
-            pending = [t["setup"]["subject"] for t in before["threads"] if not t["resolution"]]
+            pending = [
+                t["setup"]["subject"] for t in before["threads"] if not t["resolution"]
+            ]
             chars = [
                 {"name": p["name"], "aliases": p["aliases"][:5]}
                 for p in before["people"].values()
                 if any(x in body for x in [p["name"], *p["aliases"]])
             ]
             payloads = [
-                dict(text=t, known=chars[-50:], open_threads=pending[-100:]) for t in story.parts(body)
+                dict(text=t, known=chars[-50:], open_threads=pending[-100:])
+                for t in story.parts(body)
             ]
         for part, payload in enumerate(payloads):
-            u = dict(cid=cid, n=n, origin=origin, part=part, payload=payload, parts=len(payloads))
+            u = dict(
+                cid=cid,
+                n=n,
+                origin=origin,
+                part=part,
+                payload=payload,
+                parts=len(payloads),
+            )
             u["sig"] = hashlib.sha256(source(u).encode()).hexdigest()
             u["ready"] = bool(
                 db.execute(
@@ -194,7 +249,9 @@ def commit(db, book, job, kind, items):
         )
     else:
         before = story._snapshot(db, book, origin, n)
-        pending = [t["setup"]["subject"] for t in before["threads"] if not t["resolution"]]
+        pending = [
+            t["setup"]["subject"] for t in before["threads"] if not t["resolution"]
+        ]
         accepted = []
         for item, data in zip(items, results):
             values = data["data"]["facts"]
@@ -213,7 +270,8 @@ def commit(db, book, job, kind, items):
                 count += 1
             if values and not count:
                 db.execute(
-                    "delete from fm_unit where job=%s and chapter=%s and part=%s", (job, cid, item["part"])
+                    "delete from fm_unit where job=%s and chapter=%s and part=%s",
+                    (job, cid, item["part"]),
                 )
                 db.commit()
                 raise ValueError(f"第 {n} 章引文不通过，请复核，恢复时重试本章")
@@ -249,7 +307,9 @@ def run(db, book, job, kind, params, progress):
     width, pack = params["parallel"], params["pack"]
     if kind == "refine":
         pack = min(pack, 2)
-    locked = db.execute("SELECT pg_try_advisory_lock(2048,hashtext(%s))", (book,)).fetchone()[0]
+    locked = db.execute(
+        "SELECT pg_try_advisory_lock(2048,hashtext(%s))", (book,)
+    ).fetchone()[0]
     if not locked:
         raise ValueError("本书有另一个任务正在提取")
     try:
@@ -264,7 +324,8 @@ def run(db, book, job, kind, params, progress):
                 for j in range(0, len(groups), width):
                     progress(count)
                     futures = [
-                        pool.submit(copy_context().run, issue, job, kind, g) for g in groups[j : j + width]
+                        pool.submit(copy_context().run, issue, job, kind, g)
+                        for g in groups[j : j + width]
                     ]
                     for f in futures:
                         f.result()

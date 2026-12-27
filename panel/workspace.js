@@ -531,6 +531,7 @@ export function workspace(ui) {
             (j.due
               ? hint('预约 ' + new Date(j.due).toLocaleString('zh-CN') + ' · 优先级 ' + j.priority)
               : '') +
+            (j.params?.split_calls ? hint('单章补调 '+j.params.split_calls+' 次 · '+j.params.last_split) : '') +
             (j.error ? err(j.error) : '') +
             (j.book === book()
               ? wrap(
@@ -546,8 +547,8 @@ export function workspace(ui) {
                     : '') +
                     (['failed', 'paused'].includes(j.status)
                       ? btn(
-                          '恢复',
-                          () => ['extract','refine'].includes(j.kind)? ui.resumeAnalysis(j):
+                          j.params?.gate?'查看待审规划':'恢复',
+                          () => j.params?.gate?navigate('auto'):['extract','refine'].includes(j.kind)? ui.resumeAnalysis(j):
                             confirmBox('恢复任务', '将继续未完成步骤，模型任务可能产生费用。', async () => {
                               await ask('resume', { job: j.id, confirm: true })
                               await refresh('已恢复')

@@ -88,7 +88,7 @@ def list_jobs(db, book):
             params={
                 k: v
                 for k, v in params.items()
-                if k in ("origin", "start", "end", "chapter", "mode", "run", "ticket","task","parallel","pack","flow")
+                if k in ("origin", "start", "end", "chapter", "mode", "run", "ticket","task","parallel","pack","flow","gate","split_calls","last_split")
             },
         )
         for id, kind, status, done, total, error, changed, params, created in db.execute(
@@ -168,6 +168,8 @@ def control(db, book, id, action, renew=False):
     if action == "pause" and status in ("queued", "running", "pausing"):
         new = "paused" if status == "queued" else "pausing"
     elif action == "resume" and status in ("failed", "paused"):
+        if db.execute("select 1 from fm_job where id=%s and coalesce(params->>'gate','')<>''",(id,)).fetchone():
+            raise ValueError("请在自动创作中先确认当前规划")
         if db.execute("""select 1 from fm_job j join fm_step s on s.job=j.id and s.stage='ideas' where j.id=%s and j.params->>'flow'='choose' and not j.params ? 'choice'""",(id,)).fetchone():raise ValueError("请先在自动创作中选择一个方案")
         if db.execute(
             """SELECT 1 FROM fm_job WHERE book=%s AND status IN ('queued','running','pausing')""", (book,)
@@ -209,8 +211,6 @@ class Paused(Exception):
 def execute(db, job, stopping):
     id, book, kind, params, done, total = job
 
-    if kind == "create":
-        done = 0
     stamp = roster.CHAPTER.set(params.get("chapter"))
 
     def progress(delta):
@@ -224,7 +224,11 @@ def execute(db, job, stopping):
             raise Paused()
 
     try:
+        # Preserve the checkpoint if the worker stops during resume. Creation
+        # stages subsequently report absolute counts, other jobs report deltas.
         progress(0)
+        if kind == "create":
+            done = 0
         with model_router.routing(db, book):
             if kind == "import":
                 text = uploaded(db, book, params["upload"])

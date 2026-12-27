@@ -2,6 +2,7 @@
 
 import re, secrets
 import holdout
+import passages
 from psycopg.types.json import Jsonb
 import model_router as models
 import roster, lens, lore
@@ -104,6 +105,7 @@ def save(db, key, n, expected, value):
     db.execute(
         "INSERT INTO fm_leaf(lane,n,rev,data) VALUES(%s,%s,%s,%s)", (key, n, expected + 1, Jsonb(value))
     )
+    passages.index(db,key,n,expected+1,value)
     return dict(rev=expected + 1)
 
 
@@ -499,13 +501,20 @@ def execute(db, book, job, p, progress):
                 packet = {k: v for k, v in context.items() if k not in ("REVIEW", "READER", "STYLE")}
             else:
                 packet = context
-            if cut and branch["mode"]=="continue":
-                import autowrite
+            if branch["mode"]=="continue":
+                import canon
                 mode=roster.SETTINGS.get().get("memory_mode","auto")
-                model=autowrite.available(models.selected(),role) or ""
                 signal=(context["original"][-1]["tail"] if context["original"] else "")+p["goal"]+context.get("PLAN",{}).get("text","")
                 packet={k:v for k,v in packet.items() if k!="facts"}
-                packet.update(autowrite.memory(db,book,cut,model,role,signal,mode))
+                if mode=="excerpt":
+                    packet.pop("persistent",None)
+                    packet.pop("craft",None)
+                    packet["branch"]=[dict(n=x["n"],tail=x["tail"]) for x in history]
+                state=canon.project(canon.rows(db,book,cut,key,i-1))
+                rep=canon.report(db,book,cut,signal,key,i-1,items=state)
+                packet.update(canon.packet(rep,mode,role))
+                if role in ("WRITE","REVISE"):
+                    packet=canon.redact(packet,state,"")
             context[stage] = step(i, stage, role, PROMPTS[stage], packet)
         result = context.get("REVISE", context["WRITE"])
         value = dict(
@@ -520,16 +529,9 @@ def execute(db, book, job, p, progress):
 
 
 def long_memory(db, key, n, goal):
-    """Retrieve older branch-only events by relevance, retaining the latest ledger entries."""
-    tokens = set(re.findall(r"[\u4e00-\u9fff]{2,4}|[A-Za-z0-9]+", goal))
-    rows = db.execute(
-        """SELECT n,memo FROM (SELECT DISTINCT ON (n) n,data->>'memory' AS memo
-        FROM fm_leaf WHERE lane=%s AND n<%s ORDER BY n DESC,rev DESC) t
-        WHERE length(memo)>0""",
-        (key, n - 8),
-    ).fetchall()
-    candidates = sorted(rows, key=lambda x: (sum(t in x[1] for t in tokens), x[0]), reverse=True)[:10]
-    return [dict(chapter=k, changes=t[:480]) for k, t in sorted(candidates)]
+    """Use only the newest prior revisions of this manuscript."""
+    ranked=passages.recall(db,key,n-9,goal,ledger=True)
+    return [dict(chapter=r["n"],changes=r["quote"]) for r in sorted(ranked,key=lambda r:r["n"])]
 
 
 def reading_style(rows):

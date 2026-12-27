@@ -265,7 +265,9 @@ def reminder_models(db, book, doc):
     if action == "probe":
         return {doc["model"]} if isinstance(doc.get("model"), str) else set()
     picking = action == "create_task" and doc.get("kind") == "pick"
-    if action == "resume" or picking:
+    rolling = action=="create_task" and doc.get("kind")=="rolling"
+    if rolling and doc.get("op") in ("restore","edit","discard"):return set()
+    if action == "resume" or picking or rolling:
         if not isinstance(doc.get("job"), str):
             return set()
         row = db.execute(
@@ -301,7 +303,21 @@ def reminder_models(db, book, doc):
             return set(p["candidates"][done:])
         if kind == "judge" and p.get("judge"):
             return {p["judge"]}
-        if kind == "auto" and p.get("flow") == "choose" and "choice" not in p and not picking:
+        if kind=="auto" and p.get("flow")=="rolling":
+            phase=p.get("gate")
+            if doc.get("job"):
+                from rolling import read
+                state=read(db,doc["job"])
+                phase=state.get("phase",phase)
+                if doc.get("op")=="revise" or phase=="revision":roles=("REVISE","CHIEF")
+                elif doc.get("op")=="regenerate":roles=("PLAN",)
+                elif phase=="assess" and (done>=total or p["controls"]["manualNext"]):return set()
+                elif phase=="master" and "frame" in state.get("accepted",{}):return set()
+                elif phase in ("writing","sync","chapter") or (phase=="detail" and len(state.get("accepted",{}).get("frame",{}).get("volumes",[]))==1):
+                    roles=("WRITE","REVIEW","REVISE","CHIEF","PLAN") if done<total else ("PLAN",)
+                else:roles=("PLAN",)
+            else:roles=("PLAN",)
+        elif kind == "auto" and p.get("flow") == "choose" and "choice" not in p and not picking:
             roles = ("PLAN",)
         elif kind == "auto" and total and done + 1 == total and not doc.get("renew"):
             # Already persisted stages of the last chapter are reused on resume.

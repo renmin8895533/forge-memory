@@ -271,7 +271,7 @@ async function rpc(path, data) {
 const ask = async (action, args = {}) => {
   const selected=book||'书库'
   if (args.confirm===true && ['probe','create_task','extract','refine','workshop','serial','audition','reconcile','resume'].includes(action)){
-    const result=await rpc('request',{action:'canvas',kind:'notices',book:selected,fact:{action,kind:args.kind,model:args.model,mode:args.mode,job:args.job,flow:args.fact?.flow,revise:args.revise,renew:args.renew}})
+    const result=await rpc('request',{action:'canvas',kind:'notices',book:selected,fact:{action,kind:args.kind,model:args.model,mode:args.mode,job:args.job,flow:args.fact?.flow,op:args.fact?.action,revise:args.revise,renew:args.renew}})
     if(selected!==(book||'书库'))throw Error('书库已切换')
     if(result.items.length&&!window.confirm('供应商时段提醒（北京时间）\n'+result.items.map(x=>x.alias+' · '+x.band).join('\n')+'\n后台连续任务可能跨时段，是否继续？'))throw Error('已取消本次调用')
   }
@@ -884,11 +884,12 @@ function jobsHtml(jobs) {
                   ? '　历时 ' + studioUI.span((Date.parse(j.changed) - Date.parse(j.created)) / 1000)
                   : ''),
             ) +
+            (j.params?.split_calls ? hint('单章补调 '+j.params.split_calls+' 次 · '+j.params.last_split) : '') +
             (j.error ? err(j.error) : '') +
             wrap(
               (['queued', 'running'].includes(j.status) ? control(j, 'pause', '暂停') : '') +
                 (['paused', 'failed'].includes(j.status)
-                  ? control(j, 'resume', '恢复') +
+                  ? (j.params?.gate?jump('auto','待确认 · 前往规划','small'):control(j, 'resume', '恢复')) +
                     (j.kind === 'serial' && j.status === 'failed'
                       ? control(j, 'resume', '重新生成本章', true)
                       : '') +
@@ -941,7 +942,22 @@ function resumeAnalysis(j){
   dialog.close();await refresh('任务已恢复')
  },'primary')))
 }
-function extract() {
+async function extract() {
+  const before=book
+  const latest=await ask('status')
+  if (before!==book) return
+  const pending=latest.pending_extract || status.pending_extract
+  const initial=pending ? (pending.source ? 'source' : 'new') : (status.source ? 'source' : 'new')
+  if(pending && !pending.source && !pending.new) return toast('当前原著和续作均已提取完毕')
+  const setRange=(all=false)=>{
+    const scope=input('origin')
+    const gap=pending?.[scope]
+    const offset=scope==='source'?studioUI.offset():0
+    const first=gap?Math.max(1,gap.first-offset):1
+    $('[name=start]',dialog).value=first
+    $('[name=end]',dialog).value=all&&gap?gap.last-offset:first
+    $('#gap-summary',dialog).textContent=gap?'还有 '+gap.count+' 章未提取，首个缺口为第 '+first+' 章。默认只选一章。':pending?'该来源没有未提取的正文章节。':'已提取的章节会自动跳过。'
+  }
   modal(
     '提取结构化记忆',
     select(
@@ -951,9 +967,10 @@ function extract() {
         ['source', '原著'],
         ['new', '续作'],
       ],
-      status.source ? 'source' : 'new',
-    ) +
+      initial,
+    ) + '<p class="hint" id="gap-summary" aria-live="polite"></p>' +
       grid(field('起始章', 'start', 1, numberAttrs) + field('结束章', 'end', 1, numberAttrs)) +
+      btn('全部未提取章节',()=>setRange(true),'bare') +
       btn(
         '选定全书范围',
         () => {
@@ -979,6 +996,8 @@ function extract() {
             end > (origin ? status.source - studioUI.offset() : status.latest)
           )
             throw Error('请选择书内的有效章号')
+          if (before!==book) throw Error('已切换作品，请重新选择范围')
+          if(pending && !pending[input('origin')])throw Error('该来源没有未提取章节')
           await ask('extract', {
             origin,fact:modelOptions(),
             start: origin ? studioUI.ordinal(start) : start,
@@ -990,6 +1009,8 @@ function extract() {
         'primary',
       ),
   )
+  $('[name=origin]',dialog).onchange=()=>setRange()
+  setRange()
 }
 const sourceOpts = [
   ['all', '全部来源'],

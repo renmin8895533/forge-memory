@@ -1,10 +1,12 @@
 import json
 import os
 import unittest
+from threading import Event
 from datetime import datetime
 from unittest.mock import patch
 
 import autowrite
+import jobs
 import model_router
 import novel
 import studio_policy as policy
@@ -76,6 +78,18 @@ class Flow(unittest.TestCase):
         if s in ("text", "repair"):
             obj["text"] = ("细雨" if s == "text" else "细雪") * 1150
         return json.dumps(obj)
+
+    def test_shutdown_during_resume_keeps_completed_count(self):
+        job = self.book + "-resume"
+        self.db.execute(
+            """insert into fm_job(id,book,kind,params,total,status,done)
+            values(%s,%s,'create','{}',5,'running',3)""", (job, self.book)
+        )
+        stopping = Event()
+        stopping.set()
+        jobs.execute(self.db, (job, self.book, "create", {}, 3, 5), stopping)
+        row = self.db.execute("select status,done from fm_job where id=%s", (job,)).fetchone()
+        self.assertEqual(row, ("paused", 3))
 
     def test_new_book(self):
         start = self.post(

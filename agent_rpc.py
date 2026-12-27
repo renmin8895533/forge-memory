@@ -19,6 +19,7 @@ def main():
         "study",
         "canon",
         "auto",
+        "rolling",
         "skills",
         "marks",
         "branch",
