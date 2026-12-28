@@ -14,7 +14,7 @@ $archive=Join-Path ([IO.Path]::GetTempPath()) $name
 Push-Location "$PSScriptRoot/.."
 try {
     $files=@('archive_pg.py','speed.py','textcore.py','native/textcore.rs','memory.py','vectors.py','bge.py','story.py','service.py',
-        'deploy/codex.yaml','autowrite.py','craft.py','entity.py','evolution.py','rolling.py','passages.py','canon.py','cn_calendar.py','chapter_work.py','studio_policy.py','provider_store.py','codex_native.py','holdout.py','restore.py','hub.py','novel.py','roster.py','lens.py','vault.py','model_router.py','jobs.py','manuscript.py','lore.py','writing.py','batch.py','continuity.py',
+        'deploy/codex.yaml','autowrite.py','craft.py','entity.py','identity_review.py','evolution.py','rolling.py','passages.py','canon.py','cn_calendar.py','chapter_work.py','studio_policy.py','provider_store.py','codex_native.py','holdout.py','restore.py','hub.py','novel.py','roster.py','lens.py','vault.py','model_router.py','jobs.py','manuscript.py','lore.py','writing.py','batch.py','continuity.py',
         'agent_rpc.py','atelier.py','hosted.py','reading.py','dsh/setup_profile.py','dsh/install.py','dsh/connection.js',
         'dsh/forge-memory.js','dsh/forge-routes.js','dsh/memory-panel.js','dsh/memory-panel.css','dsh/runner.mjs',
         'skills/forge-launch/SKILL.md','skills/forge-scene/SKILL.md','skills/forge-dialogue/SKILL.md','skills/forge-lineedit/SKILL.md','skills/forge-continuity/SKILL.md','skills/forge-review/SKILL.md',

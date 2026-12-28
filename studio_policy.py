@@ -300,6 +300,8 @@ def reminder_models(db, book, doc):
         import novel
 
         kind = p.get("task") if action == "create" else p.get("kind")
+        if kind in ("entity","identity"):
+            return {m for m in p.get("reviewers",[]) if isinstance(m,str)} if isinstance(p.get("reviewers"),list) else set()
         if kind == "exam" and p.get("candidates"):
             return set(p["candidates"][done:])
         if kind == "judge" and p.get("judge"):

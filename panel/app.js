@@ -276,7 +276,7 @@ async function rpc(path, data) {
 const ask = async (action, args = {}) => {
   const selected=book||'书库'
   if (args.confirm===true && ['probe','create_task','extract','refine','workshop','serial','audition','reconcile','resume'].includes(action)){
-    const result=await rpc('request',{action:'canvas',kind:'notices',book:selected,fact:{action,kind:args.kind,model:args.model,mode:args.mode,job:args.job,flow:args.fact?.flow,op:args.fact?.action,revise:args.revise,renew:args.renew}})
+    const result=await rpc('request',{action:'canvas',kind:'notices',book:selected,fact:{action,kind:args.kind,model:args.model,mode:args.mode,job:args.job,flow:args.fact?.flow,reviewers:args.fact?.reviewers,op:args.fact?.action,revise:args.revise,renew:args.renew}})
     if(selected!==(book||'书库'))throw Error('书库已切换')
     if(result.items.length&&!window.confirm('供应商时段提醒（北京时间）\n'+result.items.map(x=>x.alias+' · '+x.band).join('\n')+'\n后台连续任务可能跨时段，是否继续？'))throw Error('已取消本次调用')
   }
@@ -302,7 +302,7 @@ document.addEventListener('keydown',ev=>{
  const cls=['ArrowRight','PageDown'].includes(ev.key)?'.page-next':['ArrowLeft','PageUp'].includes(ev.key)?'.page-back':''
  if(cls){const action=(own||$('.page-jump',app))?.querySelector(cls);if(action){ev.preventDefault();action.click()}}
 })
-const taskName=j=>j.params?.task==='exercise'?'技能对照练习':j.params?.reread?'重新精读':jobNames[j.kind]||j.kind
+const taskName=j=>j.params?.task==='identity'?'全书身份复核':j.params?.task==='exercise'?'技能对照练习':j.params?.reread?'重新精读':jobNames[j.kind]||j.kind
 const jobNames = {
   lens: '全书拆解',
   create: '整本创作',

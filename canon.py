@@ -412,7 +412,7 @@ def project(items, now=None):
             aliases[x["target"]].add(key)
     # Resolve unqualified occurrences of an alias as an independent identity.
     unique = {}
-    qualified = {x["subject"] for x in items if x.get("identity")}
+    qualified = {x["subject"] for x in items if x.get("locked") and x.get("identity")==x["subject"]}
     for alias, choices in aliases.items():
         true_ids = alias in qualified
         if not true_ids and len(choices) > 1:

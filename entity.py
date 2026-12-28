@@ -78,6 +78,9 @@ def evaluate(book, rows, passages, manual=(), corroborate=None):
     pins = {}
     bound = defaultdict(list)
     manual = list(manual)
+    reviews = {pairing(x["type"], x["left"], x["right"]): x
+               for x in manual if x["op"] == "review"}
+    manual = [x for x in manual if x["op"] != "review"]
     for event in reversed(manual):
         if event["op"] == "assign":
             bound[event["type"], event["left"], event.get("lane", "")].append(
@@ -143,7 +146,7 @@ def evaluate(book, rows, passages, manual=(), corroborate=None):
         if x["kind"] == "别名" and peer and name != peer:
             proposals[pairing(t, name, peer)].append(x)
         for alias in x.get("aliases", []):
-            if alias and alias != name:
+            if alias and alias.strip() and alias.strip() != name.strip():
                 proposals[pairing(t, name, alias)].append(x)
 
     # Expand via connected facts and independent anchors, never merge on title similarity.
@@ -440,39 +443,80 @@ def evaluate(book, rows, passages, manual=(), corroborate=None):
                 else "需补充独立的身份揭示及时间证据",
             )
         )
-    # Multiple owners of one nickname do not collapse two people.
+    # Machine reviews apply only to existing, unpinned proposals.
+    for d in decisions:
+        k = pairing(d["type"], d["left"], d["right"])
+        r = reviews.get(k)
+        if not r or d["locked"]:
+            continue
+        d["review"] = {f:r[f] for f in ("verdict","models","notes","reviews","expanded","reason","evidence")}
+        d["review"]["context"] = r.get("context", [])
+        # A plausible match may only become pending during the shared-owner
+        # pass below. Attach its audit evidence now, without forcing a link.
+        if d["status"] != "待核" and r["verdict"] != "different":
+            continue
+        if r["verdict"] == "different":
+            d.update(status="分离", reason="双模型核实为不同主体", confidence=0)
+            blocked.add(k)
+        elif r["verdict"] == "same" and not d["against"] and k not in blocked:
+            d.update(status="关联", reason="全书原文与时间线交叉复核", confidence=r.get("confidence") or 0.93)
+        else:
+            d.update(reason=r["reason"])
+    # Resolve single-owner evidence first. Two source labels for a nickname
+    # can belong to one already proven person. Do not use the contested
+    # nickname itself to establish that equivalence.
     owners = defaultdict(set)
     for k, claims in proposals.items():
         for x in claims:
             alias = k[1] if x["subject"] == k[2] else k[2]
-            owners[k[0], alias].add(x["subject"])
+            if alias != x["subject"]:
+                owners[k[0], alias].add(x["subject"])
     splits = {k for k, v in locks.items() if v["op"] == "split"}
-    for d in sorted(decisions, key=lambda x: (not x["locked"], -x["confidence"])):
-        if d["status"] != "关联":
-            continue
-        t = d["type"]
-        a = (t, d["left"])
-        b = (t, d["right"])
-        a1, b1 = root(a), root(b)
-        if a1 == b1:
-            continue
-        if (not d["locked"] and max(len(owners[a]), len(owners[b])) > 1) or any(
-            {root((t, x)), root((t, y))} == {a1, b1}
-            for kind, x, y in (splits if d["locked"] else blocked)
-            if kind == t
-        ):
-            d.update(status="待核", reason="共享别名或经其他别名存在反证")
-            continue
-        target = locks.get(pairing(t, a[1], b[1]), {}).get("left")
-        if not target:
-            names = {v["subject"] for v in proposals[pairing(t, a[1], b[1])]}
-            if len(names) == 1:
-                target = next(iter(names))
-        lead = root((t, target)) if target else min((a1, b1), key=order)
-        parent[b1 if lead == a1 else a1] = lead
+
+    def shared(node):
+        return len({root((node[0], owner)) for owner in owners[node]}) > 1
+
+    queue = sorted(
+        (d for d in decisions if d["status"] == "关联"),
+        key=lambda x: (not x["locked"], -x["confidence"]),
+    )
+    while queue:
+        deferred = []
+        changed = False
+        for d in queue:
+            t = d["type"]
+            a, b = (t, d["left"]), (t, d["right"])
+            a1, b1 = root(a), root(b)
+            if a1 == b1:
+                continue
+            if not d["locked"] and (shared(a) or shared(b)):
+                deferred.append(d)
+                continue
+            if any(
+                {root((t, x)), root((t, y))} == {a1, b1}
+                for kind, x, y in (splits if d["locked"] else blocked)
+                if kind == t
+            ):
+                d.update(status="待核", reason="经其他别名存在反证")
+                continue
+            k = pairing(t, a[1], b[1])
+            target = locks.get(k, {}).get("left")
+            if not target:
+                names = {v["subject"] for v in proposals[k]}
+                if len(names) == 1:
+                    target = next(iter(names))
+            lead = root((t, target)) if target else min((a1, b1), key=order)
+            parent[b1 if lead == a1 else a1] = lead
+            changed = True
+        if not changed:
+            for d in deferred:
+                d.update(status="待核", reason="称谓仍对应多个不同主体")
+            break
+        queue = deferred
     for d in decisions:
         if (
             d["status"] in ("待核", "独立")
+            and (not d.get("review") or d["review"]["verdict"] == "same")
             and not d["against"]
             and root((d["type"], d["left"])) == root((d["type"], d["right"]))
         ):
@@ -552,7 +596,7 @@ def raw(db, book, cut, lane, upto):
 
 def log(db, book, cut, lane, upto):
     events = db.execute(
-        """select seq,data,created::text from fm_identity_log where book=%s and manual
+        """select seq,data,created::text from fm_identity_log where book=%s and (manual or data->>'op'='review')
  and ((lane='' and n<=%s) or (lane=%s and lane<>'' and n<=%s)) order by seq""",
         (book, cut, lane, upto),
     ).fetchall()
@@ -562,6 +606,11 @@ def log(db, book, cut, lane, upto):
             live.pop(d["previous"], None)
         else:
             live[seq] = d
+    if any(x["op"] == "review" for x in live.values()):
+        import identity_review
+        horizon = identity_review.stamp(db, book)
+        live = {seq:x for seq,x in live.items() if x["op"] != "review" or
+                (x["at"],x["digest"]) == horizon}
     return events, live
 
 
@@ -753,9 +802,14 @@ def dashboard(db, book, q):
     profiles = [x for x in r["profiles"].values() if not query or query in str(x)]
     if q.mode == "pending":
         decisions = [x for x in decisions if x["status"] == "待核"]
+    if q.mode == "reviewed":
+        decisions = [x for x in decisions if x.get("review") and x["status"] != "待核"]
+    eligible = [x for x in r["decisions"] if x["status"] == "待核" and not x["locked"]]
+    reviewed = [x for x in r["decisions"] if x.get("review")]
+    latest = next((x for x in r["audit"] if x["op"] == "review" and x["active"]), {})
     decisions.sort(key=lambda x: (x["status"] != "待核", x["left"]))
     audit = db.execute(
-        """select seq,data,created::text from fm_identity_log where book=%s and not manual and lane=%s order by seq desc limit %s offset %s""",
+        """select seq,data,created::text from fm_identity_log where book=%s and not manual and data->>'op' is distinct from 'review' and lane=%s order by seq desc limit %s offset %s""",
         (book, lane, q.limit, q.offset),
     ).fetchall()
     return dict(
@@ -766,10 +820,14 @@ def dashboard(db, book, q):
         decisions=decisions[q.offset : q.offset + q.limit],
         audit_count=len(r["audit"]),
         history_count=db.execute(
-            "select count(*) from fm_identity_log where book=%s and not manual and lane=%s",
+            "select count(*) from fm_identity_log where book=%s and not manual and data->>'op' is distinct from 'review' and lane=%s",
             (book, lane),
         ).fetchone()[0],
         pending=sum(d["status"] == "待核" for d in r["decisions"]),
+        reviewable=len(eligible),
+        previously_reviewed=sum(bool(x.get("review")) for x in eligible),
+        resolved=sum(x["status"] != "待核" for x in reviewed),
+        last_reviewers=latest.get("models", []),
         audit=r["audit"][q.offset : q.offset + q.limit],
         history=audit,
     )

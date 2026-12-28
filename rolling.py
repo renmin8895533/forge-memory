@@ -1003,7 +1003,7 @@ def action(db, book, q):
                     raise ValueError("原稿已更新")
                 lines = proposal["text"]
                 current_epoch = db.execute(
-                    "select (select coalesce(max(seq),0) from fm_identity_log where manual and book=%s and lane in ('',%s)) + coalesce(max(r.seq),0) from fm_ruling r join fm_canon c on c.id=r.fact where c.book=%s and c.lane in ('',%s)",
+                    "select (select coalesce(max(seq),0) from fm_identity_log where (manual or data->>'op'='review') and book=%s and lane in ('',%s)) + coalesce(max(r.seq),0) from fm_ruling r join fm_canon c on c.id=r.fact where c.book=%s and c.lane in ('',%s)",
                     (book,p["key"],book,p["key"]),
                 ).fetchone()[0]
                 if (

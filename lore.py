@@ -200,7 +200,12 @@ def identities(rows):
     """Resolve only unambiguous aliases. Never join two explicit identities on a shared nickname."""
     names = defaultdict(set)
     display = {}
+    pinned = set()
     for item in rows:
+        if item.get('unresolved_identity') or item.get('rejected'):
+            continue
+        if item.get('locked') and item.get('identity') == item['subject']:
+            pinned.add(normalize(item['subject']))
         if item["kind"] not in ("人物", "别名", "关系", "状态", "知情", "物资"):
             continue
         if item["kind"] == "别名" and item.get("entity_type") != "人物":
@@ -225,20 +230,25 @@ def identities(rows):
     # Follow explicit alias edges, but keep multi-owner names unresolved.
     linked = defaultdict(set)
     for item in rows:
-        if item.get("unresolved_identity") or (item.get("kind") == "别名" and item.get("entity_type") != "人物"):
+        if item.get('rejected') or item.get("unresolved_identity") or (item.get("kind") == "别名" and item.get("entity_type") != "人物"):
             continue
         if item.get("kind") not in ("人物","别名","关系","状态","知情","物资"):continue
         aliases = [item["target"]] if item["kind"] == "别名" else item.get("aliases", [])
         for alias in aliases:
             linked[normalize(alias)].add(normalize(item.get("identity") or item["subject"]))
+    for alias, owners in names.items():
+        # A bare mention is not a second owner. Preserve explicit author locks.
+        if alias not in pinned and len(owners) > 1 and alias in owners:
+            owners.discard(alias)
     for alias, owners in linked.items():
-        if len(owners) == 1 and alias not in owners and not (names[alias] - {alias} - owners):
+        owners = owners - {alias}
+        if alias not in pinned and len(owners) == 1 and not (names[alias] - {alias} - owners):
             names[alias] = owners
 
     def resolve(s, identity=""):
-        if identity:
-            return identity
         key = normalize(s)
+        if identity and (normalize(identity) != key or key in pinned):
+            return identity
         seen = set()
         while len(names.get(key, ())) == 1:
             nxt = next(iter(names[key]))
@@ -275,7 +285,7 @@ def build(rows, source_count, latest_n):
                 else objects.get(r["subject"], "")
             ),
         )
-        if r["kind"] == "别名" and not r.get("entity_type")
+        if r["kind"] == "别名" and not r.get("entity_type") and not r.get("unresolved_identity")
         else r
         for r in rows
     ]

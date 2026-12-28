@@ -61,6 +61,18 @@ class LoreTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "引文"):
             lore.validated({**f, "quote": "他点亮了灯"}, "灯，灭了")
 
+    def test_self_reference_is_not_an_alias_conflict(self):
+        a = dict(kind="人物", subject="林掌柜", identity="林掌柜")
+        b = dict(kind="人物", subject="林苇", aliases=["林掌柜"])
+        c = dict(kind="人物", subject="林晚", aliases=["林掌柜"])
+        weak = dict(kind="别名", subject="林晚", target="林掌柜",
+                    entity_type="人物", unresolved_identity=True)
+        resolve, clashes = lore.identities([a,b,weak])
+        self.assertEqual((resolve("林掌柜"),clashes),("林苇",[]))
+        self.assertEqual(resolve("林掌柜", "林掌柜"), "林苇")
+        self.assertEqual(lore.identities([a,b,c])[1][0]["candidates"],sorted(["林苇","林晚"]))
+        self.assertTrue(lore.identities([dict(a,locked=True),b])[1])
+
     def test_names_and_homonyms(self):
         a = fact("人物", "林苇", "林苇乳名阿苇", aliases=["阿苇"])
         b = fact("关系", "阿苇", "许砚是阿苇的兄长", target="许砚")

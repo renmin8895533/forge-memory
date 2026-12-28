@@ -163,6 +163,7 @@ export function insights(ui) {
     }
     const names = {
       pending: '待消歧 ' + data.pending,
+      ...(data.resolved ? {reviewed: '模型已处理 ' + data.resolved} : {}),
       all: '全部候选',
       profiles: '实体档案',
       audit: '裁定与撤销',
@@ -249,6 +250,38 @@ export function insights(ui) {
         ),
       )
     }
+    const count = data.reviewable ?? data.pending
+    const distinct = (a,b) => a && b && a.split('/').pop() !== b.split('/').pop()
+    const review = async () => {
+      const models = await ask('models')
+      if (book() !== owner) return
+      const available = models.options.REVIEW
+      const previous = data.last_reviewers || []
+      const first = [previous[0],models.selected.REVIEW,...available].find(x=>available.includes(x))
+      const second = [previous[1],models.selected.READER,...available].find(x=>available.includes(x) && distinct(x,first))
+      if (!second) throw Error('请先配置两种不同的审核模型')
+      modal('全书复核', stack(
+        note('复核全书 ' + count + ' 项，不限于当前搜索结果或页码。按原著时间线检索称谓、上下文和反证。两位模型独立判断，证据通过复核才会关联或分离。涉及化身、共用称谓或冲突时留待人工处理。') +
+        (data.previously_reviewed ? hint('其中 ' + data.previously_reviewed + ' 项已有模型意见。重新提交会再次计费，人工确认可直接返回逐项处理。') : '') +
+        select('审核模型一', 'judge-a', available, first) +
+        select('审核模型二', 'judge-b', available, second) +
+        hint('使用高思考强度。两路都会收到相关原文短段和章段编号。每组三项，最多补查一轮，预计 ' + (2*Math.ceil(count/3)) + ' 至 ' + (4*Math.ceil(count/3)) + ' 次请求，重试另计。可在任务中心暂停。') +
+        wrap(btn('开始复核并按量计费', async () => {
+          if (book() !== owner) throw Error('书库已切换')
+          const reviewers = [get('judge-a'),get('judge-b')]
+          if (!distinct(...reviewers)) throw Error('请选择两种不同的审核模型')
+          await ask('create_task', {kind:'entity', fact:{op:'review',reviewers,count,seq:data.seq},confirm:true})
+          dialog.close()
+          await navigate('ops')
+        },'primary') + btn('返回',rerun,'bare'))
+      ),true)
+    }
+    const labels = {same:'同一主体',different:'不同主体',unsure:'无法确认'}
+    const reasoning = r => fold('双模型复核' + (r.expanded ? ' · 已补查' : ''),
+      hint(r.reason) +
+      list(r.notes, (s,i) => hint([r.models[i],labels[r.reviews[i]] || '无法确认',s].join(' · '))) +
+      evidence(r.evidence) +
+      (r.context?.length ? fold('仅供参考，不计入身份依据',evidence(r.context)) : ''))
     const display = (x) =>
       row(
         split(
@@ -256,6 +289,7 @@ export function insights(ui) {
           chip(x.status + (x.locked ? ' · 锁定' : ''), x.status === '待核' ? 'warn' : ''),
         ) +
           hint([x.type, x.alias_type, '置信 ' + Math.round(100 * x.confidence) + '%', x.reason].join(' · ')) +
+          (x.review ? reasoning(x.review) : '') +
           (x.against?.length ? err('反证或风险　' + x.against.map(v=>v.reason||v).join('、')) + evidence(x.against.filter(v=>v.quote)) : '') +
           (x.support?.length ? fold('独立上下文',evidence(x.support)) : '') +
           (x.shared?.length || x.features?.length
@@ -353,14 +387,14 @@ export function insights(ui) {
                 hint('#' + x.seq + ' · ' + x.created.slice(0, 16)) +
                   '<b>' +
                   e(
-                    { merge: '关联', split: '分开', assign: '改派', undo: '撤销' }[x.op] +
+                    { merge: '关联', split: '分开', assign: '改派', undo: '撤销', review: '模型复核' }[x.op] +
                       ' ' +
                       (x.left || '#' + x.previous) +
                       ' ' +
                       (x.right || ''),
                   ) +
                   '</b>' +
-                  hint(x.reason) +
+                  (x.op === "review" ? reasoning(x) : hint(x.reason)) +
                   (x.active && x.lane === key ? btn('撤销裁定', () => act('undo', x), 'small') : ''),
               ),
             )
@@ -378,10 +412,12 @@ export function insights(ui) {
         tabs +
           (!['audit', 'history'].includes(tab) ? controls : '') +
           wrap(
+            (!key && count ? btn('全书复核',review,'primary small') : '') +
             btn('手工关联', () => act('merge'), 'small') +
               btn('指定不同身份', () => act('split'), 'small') +
               btn('全书人工评测', grade, 'bare small'),
           ) +
+          (tab === 'pending' && data.previously_reviewed ? hint('已有模型意见的 ' + data.previously_reviewed + ' 项仍需人工确认。展开「双模型复核」可回读两路依据。') : '') +
           (results || hint('当前没有符合条件的记录。')) +
           pages(total, offset, size, go),
       ),

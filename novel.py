@@ -303,6 +303,7 @@ def exams(db, book, key):
 
 def prepare(db, book, p):
     kind = p["task"]
+    if kind=="identity":return p["count"]
     if kind=="exercise":return 4
     n = p["n"]
     if kind == "auto":return p["count"]
@@ -366,6 +367,9 @@ def prefix(db, book, n):
 
 
 def execute(db, book, job, p, progress):
+    if p.get("task")=="identity":
+        import identity_review
+        return identity_review.execute(db,book,job,p,progress)
     if p.get("task")=="exercise":
         import evolution
         return evolution.exercise(db,book,job,p,progress)

@@ -158,6 +158,9 @@ def dispatch(db, book, q):
     if k=="evolution":
         import evolution
         return evolution.view(db,book,q)
+    if k=="entity" and q.action=="create_task":
+        import identity_review
+        return identity_review.enqueue(db,book,q)
     if k=="entity" and q.action in ("canvas","notebook"):
         import entity
         return entity.dashboard(db,book,q)

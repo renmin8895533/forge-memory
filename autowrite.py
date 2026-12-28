@@ -392,7 +392,7 @@ def run(db, book, job, p, progress):
 
     def epoch():
         return db.execute(
-            "select (select coalesce(max(seq),0) from fm_identity_log where manual and book=%s and lane in ('',%s)) + coalesce(max(r.seq),0) from fm_ruling r join fm_canon c on c.id=r.fact where c.book=%s and c.lane in ('',%s)",
+            "select (select coalesce(max(seq),0) from fm_identity_log where (manual or data->>'op'='review') and book=%s and lane in ('',%s)) + coalesce(max(r.seq),0) from fm_ruling r join fm_canon c on c.id=r.fact where c.book=%s and c.lane in ('',%s)",
             (book,key,book, key),
         ).fetchone()[0]
 
