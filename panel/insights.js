@@ -163,6 +163,7 @@ export function insights(ui) {
     }
     const names = {
       pending: '待消歧 ' + data.pending,
+      ...(data.deferred || tab === 'deferred' ? {deferred:'已延后 '+(data.deferred||0)} : {}),
       ...(data.resolved ? {reviewed: '模型已处理 ' + data.resolved} : {}),
       all: '全部候选',
       profiles: '实体档案',
@@ -199,6 +200,25 @@ export function insights(ui) {
     const act = (op, x = {}) => {
       const undo = op === 'undo',
         assign = op === 'assign'
+      const params = () => {
+        const fact={op, seq:data.seq, reason:get('why')}
+        if (undo) return {...fact, previous:x.seq}
+        Object.assign(fact,{
+          type:get('entity-type'),left:get('ename-a'),right:get('ename-b'),
+          at:key ? num('at') : ui.studioUI.ordinal(num('at')),
+        })
+        if (assign && get('assign-end')) fact.until = key ? num('assign-end') : ui.studioUI.ordinal(num('assign-end'))
+        return fact
+      }
+      const preview = async () => {
+        const host=dialog.querySelector('[data-affected]')
+        const fact=params()
+        const r=await canvas('entity',{key,fact:{...fact,preview:true}})
+        if (!host?.isConnected || owner!==book() || JSON.stringify(fact)!==JSON.stringify(params())) return
+        const chapters=r.chapters.slice(0,12).map(n=>key ? '第'+n+'章' : ui.studioUI.label(n))
+        host.textContent='当前范围内直接涉及 '+r.count+' 条记忆，含 '+r.locks+' 条锁定。'+
+          (chapters.join('、')+(r.chapters.length>12?'等 '+r.chapters.length+' 章':'') || '没有直接引用')
+      }
       const action = { merge: '确认同一实体', split: '分开并锁定', assign: '按章改派称谓', undo: '撤销裁定' }[
         op
       ]
@@ -209,7 +229,7 @@ export function insights(ui) {
             undo
               ? '保留裁定历史，恢复上一次有效判断。'
               : assign
-                ? '将左侧称谓自指定章节起指向右侧实体，适合同名异人或称号易主。'
+                ? '仅改变指定章节的称谓指向。只限一章时，起止章填同一数字。结束章留空则持续生效。'
                 : '生效章之前的叙事不改变。只调整身份关联，保留原始提取结果及引文。',
           ) +
             (undo
@@ -224,22 +244,15 @@ export function insights(ui) {
                   'at',
                   Math.max(1, (x.first || 1) - (key ? 0 : ui.studioUI.offset())),
                   'type="number" min="1"',
-                )) +
+                ) + (assign ? field('结束章（可选）','assign-end','','type="number" min="1"'):'') ) +
             area('判定依据', 'why', '', 360) +
+            (undo?'':btn('预览涉及章节',preview,'small bare')+'<p data-affected aria-live="polite"></p>')+
             wrap(
               btn(
                 action,
                 async () => {
                   if (book() !== owner) throw Error('作品已切换')
-                  const fact = { op, seq: data.seq, reason: get('why') }
-                  if (undo) fact.previous = x.seq
-                  else
-                    Object.assign(fact, {
-                      type: get('entity-type'),
-                      left: get('ename-a'),
-                      right: get('ename-b'),
-                      at: key ? num('at') : ui.studioUI.ordinal(num('at')),
-                    })
+                  const fact=params()
                   const r = await write('entity', fact, key)
                   await go(0)
                   toast('已复核 ' + r.rechecked + ' 条记忆，风险 ' + r.warnings + ' 条')
@@ -250,9 +263,23 @@ export function insights(ui) {
         ),
       )
     }
-    const count = data.reviewable ?? data.pending
+    const defer = async x => {
+      if (book() !== owner) throw Error('作品已切换')
+      const common={seq:data.seq,at:1}
+      const fact=x.deferred
+        ? {...common,op:'undo',previous:x.deferred,reason:'移回待消歧'}
+        : {...common,op:'defer',decision:x.id,type:x.type,left:x.left,right:x.right,
+           reason:'暂用原称谓，证据变化后再核查'}
+      await write('entity',fact,key)
+      await identities(x.deferred?'pending':tab,query,0,key)
+      toast(x.deferred?'已恢复提醒':'已移至「已延后」，原称谓和证据均保留')
+    }
+    const totalPairs = data.reviewable ?? data.pending
+    const unused = totalPairs - (data.previously_reviewed || 0)
     const distinct = (a,b) => a && b && a.split('/').pop() !== b.split('/').pop()
-    const review = async () => {
+    const review = async (force=false) => {
+      const count=force?totalPairs:unused
+      if (!count) return toast('已有可复用的复核记录，未产生模型调用')
       const models = await ask('models')
       if (book() !== owner) return
       const available = models.options.REVIEW
@@ -262,7 +289,7 @@ export function insights(ui) {
       if (!second) throw Error('请先配置两种不同的审核模型')
       modal('全书复核', stack(
         note('复核全书 ' + count + ' 项，不限于当前搜索结果或页码。按原著时间线检索称谓、上下文和反证。两位模型独立判断，证据通过复核才会关联或分离。涉及化身、共用称谓或冲突时留待人工处理。') +
-        (data.previously_reviewed ? hint('其中 ' + data.previously_reviewed + ' 项已有模型意见。重新提交会再次计费，人工确认可直接返回逐项处理。') : '') +
+        (data.previously_reviewed ? hint(force ? '强制重查含已复核项，将再次计费。' : '自动跳过已有依据的 '+data.previously_reviewed+' 项。') : '') +
         select('审核模型一', 'judge-a', available, first) +
         select('审核模型二', 'judge-b', available, second) +
         hint('使用高思考强度。两路都会收到相关原文短段和章段编号。每组三项，最多补查一轮，预计 ' + (2*Math.ceil(count/3)) + ' 至 ' + (4*Math.ceil(count/3)) + ' 次请求，重试另计。可在任务中心暂停。') +
@@ -270,7 +297,7 @@ export function insights(ui) {
           if (book() !== owner) throw Error('书库已切换')
           const reviewers = [get('judge-a'),get('judge-b')]
           if (!distinct(...reviewers)) throw Error('请选择两种不同的审核模型')
-          await ask('create_task', {kind:'entity', fact:{op:'review',reviewers,count,seq:data.seq},confirm:true})
+          await ask('create_task', {kind:'entity', fact:{op:'review',reviewers,count,seq:data.seq,force},confirm:true})
           dialog.close()
           await navigate('ops')
         },'primary') + btn('返回',rerun,'bare'))
@@ -280,6 +307,7 @@ export function insights(ui) {
     const reasoning = r => fold('双模型复核' + (r.expanded ? ' · 已补查' : ''),
       hint(r.reason) +
       list(r.notes, (s,i) => hint([r.models[i],labels[r.reviews[i]] || '无法确认',s].join(' · '))) +
+      (r.rounds?.length>1 ? fold('补查前后依据',list(r.rounds,(round,i)=>hint((i?'补查':'初查')+' · '+round.map(v=>(labels[v.verdict]||'待核')+' '+v.reason+' '+v.refs.map(f=>f.n+'章'+f.pos+'段').join('、')).join(' ／ ')))):'') +
       evidence(r.evidence) +
       (r.context?.length ? fold('仅供参考，不计入身份依据',evidence(r.context)) : ''))
     const display = (x) =>
@@ -288,7 +316,9 @@ export function insights(ui) {
           '<b>' + e(x.left) + '　·　' + e(x.right) + '</b>',
           chip(x.status + (x.locked ? ' · 锁定' : ''), x.status === '待核' ? 'warn' : ''),
         ) +
-          hint([x.type, x.alias_type, '置信 ' + Math.round(100 * x.confidence) + '%', x.reason].join(' · ')) +
+          hint([x.type, x.alias_type, x.status==='本处确认' ? '仅此处有效' : '置信 ' + Math.round(100 * x.confidence) + '%', x.reason].join(' · ')) +
+          (x.group ? hint(x.group+(x.suggested_type?' · 建议核实为'+x.suggested_type+'，暂不改变原类型':'')):'') +
+          (x.address_evidence?.length ? fold('称谓核实 · ' + x.address_evidence.map(v=>v.cue).join('、'), evidence(x.address_evidence)) : '') +
           (x.review ? reasoning(x.review) : '') +
           (x.against?.length ? err('反证或风险　' + x.against.map(v=>v.reason||v).join('、')) + evidence(x.against.filter(v=>v.quote)) : '') +
           (x.support?.length ? fold('独立上下文',evidence(x.support)) : '') +
@@ -302,7 +332,8 @@ export function insights(ui) {
           wrap(
             btn('同一实体', () => act('merge', x), 'small') +
               btn('分开', () => act('split', x), 'small') +
-              btn('分章改派', () => act('assign', x), 'bare small'),
+              btn('分章改派', () => act('assign', x), 'bare small') +
+              (x.status==='待核'?btn(x.deferred?'恢复提醒':'暂用原称谓',()=>defer(x),'bare small'):''),
           ),
       )
     const profile = (x) =>
@@ -387,7 +418,7 @@ export function insights(ui) {
                 hint('#' + x.seq + ' · ' + x.created.slice(0, 16)) +
                   '<b>' +
                   e(
-                    { merge: '关联', split: '分开', assign: '改派', undo: '撤销', review: '模型复核' }[x.op] +
+                    { merge: '关联', split: '分开', assign: '改派', defer:'延后', undo: '撤销', review: '模型复核' }[x.op] +
                       ' ' +
                       (x.left || '#' + x.previous) +
                       ' ' +
@@ -410,14 +441,17 @@ export function insights(ui) {
       key?'手稿与前文 · 实体消歧':'人物与实体消歧',
       stack(
         tabs +
+          ((tab==='pending'||tab.startsWith('group-')) && data.groups ? wrap(list(Object.entries(data.groups),([k,n])=>btn(k+' '+n,()=>identities('group-'+k,query,0,key),tab==='group-'+k?'primary small':'bare small'))):'')+
           (!['audit', 'history'].includes(tab) ? controls : '') +
           wrap(
-            (!key && count ? btn('全书复核',review,'primary small') : '') +
+            (!key && unused ? btn('全书复核 · 新证据 '+unused,()=>review(),'primary small') : '') +
+            (!key && data.previously_reviewed ? btn('强制重查全部 · 计费',()=>review(true),'bare small') : '') +
             btn('手工关联', () => act('merge'), 'small') +
               btn('指定不同身份', () => act('split'), 'small') +
               btn('全书人工评测', grade, 'bare small'),
           ) +
           (tab === 'pending' && data.previously_reviewed ? hint('已有模型意见的 ' + data.previously_reviewed + ' 项仍需人工确认。展开「双模型复核」可回读两路依据。') : '') +
+          (tab==='deferred'?hint('保留原称谓，不参与批量复核。依据发生变化后会重新提醒。'):'') +
           (results || hint('当前没有符合条件的记录。')) +
           pages(total, offset, size, go),
       ),
@@ -513,7 +547,8 @@ export function insights(ui) {
           () => update({ op, ...id }),
         )
       return fold(
-        v.name + ' · v' + v.version + ' · ' + (states[v.status] || v.status),
+        v.name + ' · v' + v.version + ' · ' + (states[v.status] || v.status) +
+          (v.status==='active'?' · 应用 '+(v.observed||0)+' 章 / '+(v.volumes||0)+' 卷'+(v.volumes>=2?'':' · 待跨卷验证'):''),
         hint(v.change_log) + (v.root_cause ? hint('归因　'+v.root_cause) : '') +
           note(v.instructions) +
           hint(v.exclusions) +

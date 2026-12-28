@@ -102,6 +102,8 @@ def save(db, key, n, expected, value):
     current = leaf(db, key, n)
     if expected != current["rev"]:
         raise ValueError("已有新版本，请复制本地改动再重新打开")
+    if current["rev"] and value.get("text")!=current.get("text"):
+        value={k:v for k,v in value.items() if k not in ("trail","endingStyle")}
     db.execute(
         "INSERT INTO fm_leaf(lane,n,rev,data) VALUES(%s,%s,%s,%s)", (key, n, expected + 1, Jsonb(value))
     )
@@ -523,9 +525,10 @@ def execute(db, book, job, p, progress):
                     packet["branch"]=[dict(n=x["n"],tail=x["tail"]) for x in history]
                 state=canon.project(canon.rows(db,book,cut,key,i-1))
                 rep=canon.report(db,book,cut,signal,key,i-1,items=state)
-                packet.update(canon.packet(rep,mode,role))
+                viewpoint=context.get("PLAN",{}).get("pov","")
+                packet.update(canon.packet(rep,mode,role,viewpoint))
                 if role in ("WRITE","REVISE"):
-                    packet=canon.redact(packet,state,"")
+                    packet=canon.redact(packet,state,viewpoint)
             context[stage] = step(i, stage, role, PROMPTS[stage], packet)
         result = context.get("REVISE", context["WRITE"])
         value = dict(

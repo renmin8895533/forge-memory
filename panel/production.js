@@ -42,8 +42,9 @@ export function production(ui) {
     complete: '全稿已生成',
   }
   const ctrl = async (j, action) => {
-    await ask(action, { job: j.id, ...(action === 'resume' ? { confirm: true } : {}) })
-    await tick(true)
+    await ask(action, { job: j.id, expected_changed: j.changed, ...(action === 'resume' ? { confirm: true } : {}) })
+    if ($('#book-run-list',app)) await tick(true)
+    else await navigate('overview',true)
   }
   let lane = '',
     query = '',
@@ -143,7 +144,13 @@ export function production(ui) {
           risk +
           review +
           versions +
-          (item.memory ? fold('本章变化与后续线索', prose(item.memory) + prose(item.threads)) : ''),
+          (item.memory ? fold('本章变化与后续线索', prose(item.memory) + prose(item.threads)) : '')+
+          (item.trail?.effects?.length ? fold('人物的选择和代价',item.trail.effects.map(v=>row(
+            '<b>'+e(v.subject)+'</b>'+prose(v.choice)+hint([v.cost,v.lost&&'失去 '+v.lost,v.reaction].filter(Boolean).join(' · '))+
+            '<blockquote>'+e(v.quote)+'</blockquote>')).join('')):'')+
+          (item.trail?.reader?.quote ? fold('读者此时的期待',prose([item.trail.reader.want,item.trail.reader.guess,item.trail.reader.open,item.trail.reader.reward].filter(Boolean).join('\n'))+
+            '<blockquote>'+e(item.trail.reader.quote)+'</blockquote>'):''),
+
       ),
       true,
     )
@@ -177,8 +184,8 @@ export function production(ui) {
         j.options
           .map((o, index) =>
             box(
-              o.title,
-              prose(o.text),
+              o.title + (j.recommendation === index+1 ? ' · 模型推荐' : ''),
+              prose(o.text)+(j.recommendation===index+1 && j.rationale ? hint(j.rationale) : ''),
               btn(
                 '选用这个大纲',
                 () =>
@@ -221,6 +228,7 @@ export function production(ui) {
           op,
           at: Number(input('from')),
           reason,
+          ...(op==='knowledge'?Object.fromEntries(['topic','target','scope','via','audience','belief'].map(k=>[k,input(k)])):{}),
           state: input('state'),
           detail: input('detail'),
         }
@@ -242,6 +250,13 @@ export function production(ui) {
                   '',
                 )
               : '') +
+            (op==='knowledge' ? grid(
+              field('事件名 · 同一件事才用相同名称','topic',x.topic||x.target||'','maxlength="120"')+
+              field('消息内容','target',x.target||'','maxlength="120"')+
+              select('人物此时的认知','scope',[['','请选择'],'已知','未知','听说','误信','存疑','已纠正','作者','公开'],x.scope||'')+
+              select('读者看到的范围','audience',[['','请选择'],'保密','线索','已揭露'],x.audience||'')+
+              field('获知途径','via',x.via||'','maxlength="120" placeholder="未说明"')+
+              field('角色实际相信的说法（可选）','belief',x.belief||'','maxlength="120"')):'')+
             (op === 'correct'
               ? field('新状态', 'state', x.state) + area('修正说明', 'detail', x.detail, 300)
               : '') +
@@ -256,6 +271,27 @@ export function production(ui) {
         ),
       )
     }
+    async function preview(name, end, start=0) {
+      if (end && (!Number.isSafeInteger(end)||end<1)) throw Error('截止章序须为正整数')
+      const result=name?await ask('canvas',{kind:'canon',mode:'viewpoint',query:name,key:lane,end:end||null,limit:10,offset:start}):null
+      const again=i=>preview(name,end,i)
+      modal('视角预览',stack(
+        grid(field('人物姓名','pov-name',name==='〔读者〕'?'':name,'maxlength="80"')+
+             field('截止章序（含卷首）','pov-end',end||'','type="number" min="1" placeholder="最新"'))+
+        wrap(btn('人物所知',()=>{if(!input('pov-name'))throw Error('请填写人物姓名');return preview(input('pov-name'),Number(input('pov-end')))},'primary')+
+             btn('读者已知',()=>preview('〔读者〕',Number(input('pov-end'))),'small'))+
+        (result?hint(name+' · '+result.total+' 条。未标注不代表角色不知道。已隐藏不能直接写明的信息。')+
+          result.items.map(v=>row(split('<b>'+e(v.subject)+' · '+v.n+' 章</b>',chip(v.scope))+
+            hint(v.via+' · 读者 '+v.audience)+prose(v.content||'此视角不能把这条消息当作事实陈述'))).join('')+
+          (result.total>10?ui.pageJump(1+start/10,Math.ceil(result.total/10),p=>again((p-1)*10)):''):'')
+      ),true)
+    }
+    const positions = d.anchors || {enabled:false,seq:0,counts:{}}
+    const changeAnchors = async op => {
+      const state = await ask('notebook',{kind:'anchors',fact:{op,seq:positions.seq}})
+      await navigate('canon',true)
+      toast(state.enabled ? '已恢复 '+(state.counts.unique||0)+' 条引文位置，原裁定不变' : '已切回原段落定位')
+    }
     const article = (x) =>
       row(
         stack(
@@ -268,8 +304,12 @@ export function production(ui) {
               [
                 caption(x),
                 '序号 ' + x.n,
-                x.pos ? '段 ' + x.pos : x.candidates?.length ? '多处匹配 · 待选段' : '引文待核',
+                x.pos ? '段 ' + x.pos : x.anchor?.status==='unique' ?
+                  '原文唯一 · 第 '+x.anchor.spans[0].pos+'–'+x.anchor.spans.at(-1).pos+' 段' :
+                  x.candidates?.length || x.anchor?.status==='multiple' ? '多处匹配 · 待选段' :
+                  x.anchor?.status==='stale'?'原文已变更':'引文待核',
                 x.confidence,
+                x.domain==='知情'?[x.scope||'知情未标注', x.via||'途径未说明',x.audience&&'读者 · '+x.audience].filter(Boolean).join(' · '):'',
                 x.time,
                 x.change_reason,
               ]
@@ -278,13 +318,14 @@ export function production(ui) {
             ) +
             (x.quote ? prose('“' + x.quote + '”') : '') +
             wrap(
-              (!x.lane && x.pos
+              (!x.lane && (x.pos || x.anchor?.status === 'unique')
                 ? btn(
-                    '核对原段',
-                    () => ui.reader({ origin: true, chapter: x.n, paragraph: x.pos, quote: x.quote }),
+                    x.pos ? '核对原段' : '核对跨段原文',
+                    () => ui.reader({ origin: true, chapter: x.n, paragraph: x.pos, quote: x.quote, revision:x.revision,anchorId:x.anchor?x.id:undefined }),
                     'small bare',
                   )
                 : '') +
+                (x.domain==='知情'?btn('核对知情',()=>resolve(x,'knowledge','核对人物与读者所知'),'small'):'')+
                 (x.domain === '伏笔' ? btn('废弃', () => resolve(x, 'abandon', '废弃伏笔'), 'small') : '') +
                 btn('锁定', () => resolve(x, 'lock', '锁定设定'), 'small') +
                 btn('修正', () => resolve(x, 'correct', '修正并锁定'), 'small') +
@@ -336,8 +377,12 @@ export function production(ui) {
                 },
                 'primary',
                 'search',
-              ) + btn('人物与实体消歧',()=>ui.insights.identities('pending','',0,get('canon-lane')),'small','people')+btn('重置', () => openMemory(), 'bare'),
+              ) + btn('视角预览',()=>preview(get('canon-q'),0),'small','book')+btn('人物与实体消歧',()=>ui.insights.identities('pending','',0,get('canon-lane')),'small','people')+btn('重置', () => openMemory(), 'bare'),
             ) +
+            (!lane ? '<details><summary>旧引文定位 · '+(positions.enabled?'已启用':'已关闭')+'</summary>'+
+              hint('上次扫描 · 唯一定位 '+(positions.counts.unique||0)+' 条，多处匹配 '+(positions.counts.multiple||0)+' 条。仅保存原文位置，不会确认事实或调用模型。')+
+              wrap(btn(positions.enabled?'重新扫描':'启用并扫描',()=>changeAnchors('rebuild'),'small')+
+                 (positions.enabled?btn('切回原定位',()=>changeAnchors('disable'),'bare small'):''))+'</details>':'')+
             hint(
               '按原文和已保存的稿件核验。待核条目不会覆盖当前设定。点击修正或废弃可保留历史并阻止自动重开。',
             ),
@@ -400,6 +445,31 @@ export function production(ui) {
         '</div>',
     )
   }
+  function direction(j,query='') {
+    const owner=book()
+    const preview = async () => {
+      const note=input('future-note'), info=await ask('canvas',{kind:'direction',job:j.id,query:note})
+      if (book()!==owner) return
+      const targets=info.targets.map(t=>t.volume)
+      const save = async () => {
+        if(book()!==owner) throw Error('作品已切换')
+        const volumes=[...targets,...info.keep.filter(n=>input('scope'+n)==='include')]
+        if (!volumes.length) throw Error('请选择要调整的未来卷')
+        await ask('notebook',{kind:'direction',job:j.id,query:note,fact:{op:'apply',token:info.token,volumes}})
+        dialog.close()
+        await tick(true)
+        toast('已保留定稿，恢复创作后按新方向写作')
+      }
+      modal('后续方向 · 影响预览',stack(
+        prose(note)+hint('已写 '+info.written+' 章保持原样。以下依赖由本地筛选，请补选遗漏卷。')+
+        info.targets.map(t=>row('第 '+t.volume+' 卷 · 第 '+t.first+'–'+t.last+' 章 · '+e(t.reason))).join('')+
+        (info.locks.length?hint('涉及锁定项，请先审阅 '+info.locks.join('、')):'')+
+        info.keep.map(n=>select('第 '+n+' 卷 · '+j.volumes[n-1].name,'scope'+n,[['keep','保留现有计划'],['include','也按新方向写作']],'keep')).join('')+
+        wrap((info.locks.length?'':btn('确认调整未写部分',save,'primary'))+btn('返回修改',()=>direction(j,note),'bare'))),true)
+    }
+    modal('调整后续方向',stack(hint('只作用于未写章节，不覆盖已保存的稿件。预览不调用模型。')+
+      area('一句话说明改动','future-note',query,500)+btn('预览影响',preview,'primary')),true)
+  }
   const card = (j) => {
     const choose = j.options?.length > 0 && j.status === 'paused'
     const done = j.initial + (j.detail.written || 0)
@@ -430,7 +500,7 @@ export function production(ui) {
           ) +
           (j.error ? note(j.error) : '') +
           wrap(
-            (j.rolling ? btn((j.rolling.waiting?'待确认 · ':'查看规划 · ')+(j.rolling.label||'总纲'),()=>planner.open(j),'small primary','book'):'') +
+            (j.rolling && !choose ? btn((j.rolling.waiting?'待确认 · ':'查看规划 · ')+(j.rolling.label||'总纲'),()=>planner.open(j),'small primary','book'):'') +
             (choose ? btn('选择故事大纲', () => ideas(j), 'small primary', 'book') : '') +
               (j.done ? btn('导出整稿', () => exportText(j), 'small', 'out') : '') +
               (j.detail.chapter && !choose && j.status !== 'complete'
@@ -459,6 +529,8 @@ export function production(ui) {
                     'small',
                   )
                 : '') +
+              (['paused','failed'].includes(j.status)&&j.volumes?.length&&!j.rolling?.waiting&&j.done<j.count ?
+                btn('调整后续方向',()=>direction(j),'small','pen'):'')+
               (['queued', 'running'].includes(j.status) ? action('pause', '暂停') : '') +
               (['failed', 'paused'].includes(j.status)
                 ? (choose || j.rolling?.waiting ? '' : action('resume', '恢复')) + action('cancel', '取消任务')
@@ -467,6 +539,17 @@ export function production(ui) {
           ),
       ),
     )
+  }
+  function focusBar(info) {
+    const jobs=info?.jobs||[], j=jobs[0]
+    if (!j) return ''
+    const last=jobs.find(item=>item.last)
+    return wrap((last?btn('继续读',()=>read({...last,detail:{},name:book()},last.last),'small primary','book'):'')+
+      (['queued','running'].includes(j.status)?btn('暂停生成',()=>ctrl(j,'pause'),'small'):'')+
+      (j.status==='pausing'?hint('正在保存当前步骤，完成后暂停'):'')+
+      (j.resumable?btn('继续生成',()=>confirmBox('继续生成','从上次保存的步骤继续。后续模型请求按量计费。',()=>ctrl(j,'resume')),'small primary'):'')+
+      (info.decisions ? btn('需要我决定 '+info.decisions,()=>navigate('auto'),'small','pen'):'')+
+      (jobs.some(item=>item.needs_action)?hint(jobs.find(item=>item.needs_action).impact):''))
   }
   const cards = (d) =>
     d.items.map(card).join('') || hint('启动后可在这里看总纲和成稿。关闭页面后任务仍在 N100 上继续。')
@@ -514,7 +597,9 @@ export function production(ui) {
         (prev ? '保留前文约 ' + fmt(prev) + ' 字，计划续写约 ' + fmt(words - prev) + ' 字。' : '') +
         (fact.evolve==='full'?'独立评审每章会额外调用多名编辑和主编，重要修订另作盲评。':'')+
         (fact.flow === 'rolling'
-          ? '先拟全书总纲，等待你确认。后续逐卷规划，完卷后依据正文提案。将向规划模型发送必要前文，按实际用量计费。'
+          ? ({pick:'模型先生成三个方向，等你选案。',delegate:'模型将从三个方向中选择并给出理由。',direct:'从总纲开始规划。'}[fact.controls.opening] +
+              (fact.controls.review==='key'?'无冲突时自动采用首次规划，在完卷和关键选择处暂停。':'总纲、分卷规划会逐步等待确认。')+
+              '将发送必要前文，后续按实际用量计费。')
           : '以每章约 2300 字估计，约 ' +
               rough +
               ' 章，约 ' +
@@ -527,7 +612,7 @@ export function production(ui) {
           const res = await ask('create_task', { kind: 'auto', mode, query: goal, fact, confirm: true })
           if (res.book !== before) await ui.choose(res.book, 'auto')
           else await navigate('auto')
-          toast(fact.flow === 'rolling' ? '正在拟定全书总纲' : '模型正在规划卷数和章数')
+          toast(fact.flow === 'rolling' ? (fact.controls.opening==='direct' ? '正在拟定全书总纲' : '正在构思三个创作方向') : '模型正在规划卷数和章数')
         },
       )
     }
@@ -725,7 +810,7 @@ export function production(ui) {
     auto,
     tick,
     policyPanel,
-    canon,
+    canon, focusBar,
     reset: () => {
       lane = query = ''
       offset = 0

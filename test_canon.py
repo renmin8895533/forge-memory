@@ -23,6 +23,27 @@ def row(k, who, detail, n=1, **other):
     return dict(r, n=n, valid_from=n, id=canon.ident(who, detail, n), seq=0, lane="")
 
 
+class LegacyAnchorTests(unittest.TestCase):
+    def test_contiguous_only(self):
+        body = "前文😀甲\r\n  \r\n乙正文\n丙"
+        anchors = canon.SourceAnchors(body, 5)
+        quote = "😀甲\r\n  \r\n乙"
+        found = anchors.locate(quote, 5)
+        self.assertEqual(body[found["start"]:found["end"]], quote)
+        self.assertEqual(found["spans"], [
+            dict(pos=1, start=2, end=4), dict(pos=2, start=0, end=1)
+        ])
+        self.assertEqual(anchors.locate("甲丙", 5)["status"], "missing")
+        self.assertEqual(anchors.locate(quote, 4)["status"], "stale")
+
+    def test_split_and_overlap(self):
+        anchors = canon.SourceAnchors("甲" * 479 + "乙丙", 1)
+        self.assertEqual(anchors.locate("甲甲", 1)["status"], "multiple")
+        self.assertEqual(anchors.locate("乙丙", 1)["spans"], [
+            dict(pos=1, start=479, end=480), dict(pos=2, start=0, end=1)
+        ])
+
+
 class GroundTruth(unittest.TestCase):
     def test_adversarial_pairs(self):
         # Positive + minimally different negative examples for each risk class.

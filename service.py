@@ -29,7 +29,7 @@ import speed
 import story
 import writing
 
-VERSION = "1.8.1"
+VERSION = "2.1.0"
 
 
 @asynccontextmanager
@@ -203,6 +203,7 @@ class Request(BaseModel):
     target: int = Field(default=0, ge=0, le=12000)
     revise: bool = False
     job: str = Field(default="", max_length=64)
+    expected_changed: str = Field(default="", max_length=64)
     role: Literal["EXTRACT", "REFINE", "PLAN", "WRITE", "REVIEW", "STYLE", "READER", "REVISE", "CHIEF"] = "EXTRACT"
     model: str = Field(default="", max_length=256)
     routes: dict | None = None
@@ -266,6 +267,7 @@ def handle(req: Request):
             return speed.info(book)
         if a == "library":
             report = hosted.report(db, book)
+            report["status"]["focus"]=hub.focus(db,book)
             report["lens"] = db.execute(
                 "SELECT count(*) FROM fm_lens l JOIN fm_chapter c ON c.id=l.chapter WHERE book=%s AND origin",
                 (book,),
@@ -333,6 +335,7 @@ def handle(req: Request):
         if a == "status":
             return dict(
                 **pg.status(db, book),
+                focus=hub.focus(db,book),
                 performance=speed.info(book),
                 version=VERSION,
                 outline=reading.tally(db, book),
@@ -342,7 +345,11 @@ def handle(req: Request):
                 server=models.server_models(),
             )
         if a == "chapter":
-            return pg.chapter(db, book, req.origin is not False, req.chapter)
+            data = pg.chapter(db, book, req.origin is not False, req.chapter)
+            if data["origin"]:
+                import citations
+                data["anchors"] = citations.chapter(db, book, req.chapter, data["revision"], data["body"])
+            return data
         if a == "graph":
             if req.end is not None and req.origin is None:
                 raise ValueError("按章回溯需要指定原著或续作")
@@ -391,7 +398,7 @@ def handle(req: Request):
             if a=="resume" and req.fact is not None:
                 db.execute("SELECT pg_advisory_xact_lock(hashtext(%s))",(book,))
                 db.execute("""update fm_job set params=params||%s where book=%s and id=%s and kind in ('extract','refine') and status in ('failed','paused')""",(Jsonb(chapter_work.settings(req.fact)),book,req.job))
-            return jobs.control(db, book, req.job, a, req.renew)
+            return jobs.control(db, book, req.job, a, req.renew, expected_changed=req.expected_changed)
         if a == "reading":
             return reading.page(db, book, req.start, req.limit, req.query)
         if a == "map":

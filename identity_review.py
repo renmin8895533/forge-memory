@@ -441,26 +441,135 @@ def collect(db, job, start, source, hits, pairs, routes, progress):
                 reviews=[x.get("verdict") for x in votes],
                 models=routes,
                 expanded=i in extended,
+                rounds=[[
+                    dict(verdict=v.get("verdict"), reason=str(v.get("reason") or "")[:150],
+                         refs=[dict(n=e["n"],pos=e["pos"]) for e in evidence(pk,v)])
+                    for v in vs] for pk,vs in ([(ps[i-start-1],before),(p,votes)] if i in extended else [(p,votes)])],
                 evidence=[refs[k] for k in sorted(refs)],
             )
         )
     return batch
 
 
-def pending(db, book):
+# A batch keeps chapter fingerprints, not a second copy of manuscript text.
+# Changing dependency rules invalidates prior batches conservatively.
+BASIS_VERSION = 1
+
+
+def snapshots(db, book, cut):
+    return {str(n): digest for n, digest in db.execute(
+        """select c.n,md5(c.body||':'||c.revision::text||':'||coalesce(p.rev::text,'')||
+        ':'||coalesce(v.seq::text,'')) from fm_chapter c
+        left join fm_projection p on p.book=c.book and p.n=c.n and p.lane=''
+        left join (select f.n,max(r.seq) seq from fm_ruling r join fm_canon f on r.fact=f.id
+          where f.book=%s and f.lane='' and r.at_n<=%s group by f.n) v on v.n=c.n
+        where c.book=%s and c.origin and c.n<=%s""", (book,cut,book,cut)
+    )}
+
+
+def affected_text(db, book, chapters):
+    return {str(n): text for n,text in db.execute(
+        """select n,body||' '||coalesce(facts::text,'')||' '||coalesce(manual::text,'')
+        from fm_chapter where book=%s and origin and n=any(%s)""",
+        (book,[int(n) for n in chapters]),
+    )}
+
+
+def remember(db, book, job, results):
+    if not results:
+        return
+    cut = results[0]["at"]
+    version = snapshots(db,book,cut)
+    text = affected_text(db,book,version)
+    names = {r[k] for r in results for k in ("left","right")}
+    related = {m:{m} for m in names}
+    for (x,) in db.execute("""select data from fm_canon join fm_projection using(book,lane,n,rev)
+        where book=%s and lane='' and n<=%s and (data->>'kind'='别名' or data?'aliases')""",(book,cut)):
+        group = set(filter(None,[x.get("subject"),x.get("target"),*x.get("aliases",[])]))
+        for name in group & names:
+            related[name].update(group)
+    seen = {name:[n for n,t in text.items() if any(a in t for a in aliases)]
+            for name,aliases in related.items()}
+    data = dict(version=BASIS_VERSION, chapters=version, seen=seen,
+                names={n:sorted(v) for n,v in related.items()})
+    db.execute("insert into fm_review_basis values(%s,%s,%s) on conflict do nothing",
+               (book,job,Jsonb(data)))
+
+
+def upgrade(db, book):
+    """Adopt unchanged legacy reviews only when projections have not been superseded."""
+    horizon = stamp(db,book)
+    groups = {}
+    for (r,) in db.execute("""select l.data from fm_identity_log l where l.book=%s
+        and l.data->>'op'='review' and not exists(select from fm_review_basis b
+          where b.book=l.book and b.job=l.data->>'job')
+        and not exists(select from fm_canon f where f.book=l.book and f.lane='' and f.recorded>l.created)
+        and not exists(select from fm_ruling j join fm_canon f on j.fact=f.id
+          where f.book=l.book and f.lane='' and j.recorded>l.created)""",(book,)):
+        if r.get("job") and (r["at"],r["digest"]) == horizon:
+            groups.setdefault(r["job"],[]).append(r)
+    for job,items in groups.items():
+        remember(db,book,job,items)
+    return sum(map(len,groups.values()))
+
+
+def reusable(r, basis, changed, updated):
+    if basis.get("version") != BASIS_VERSION:
+        return False
+    refs = {str(x["n"]) for k in ("evidence","context") for x in r.get(k,()) if x.get("n")}
+    for name in (r["left"], r["right"]):
+        if name not in basis["seen"] or name not in basis["names"]:
+            return False
+        refs.update(basis["seen"][name])
+        if any(a in t for t in updated.values() for a in basis["names"][name]):
+            return False
+    return not refs.intersection(changed)
+
+
+def applicable(db, book, cut, live):
+    batches = {job:b for job,b in db.execute("select job,data from fm_review_basis where book=%s",(book,))}
+    now = snapshots(db,book,cut)
+    updates = {}
+    result = {}
+    for i,r in live.items():
+        if r["op"]!="review":
+            result[i]=r
+            continue
+        job = r.get("job")
+        if job not in batches:
+            # Pre-upgrade records must keep the original full-horizon restriction.
+            if "legacy" not in updates:
+                updates["legacy"] = stamp(db,book)
+            if (r["at"],r["digest"]) == updates["legacy"]:
+                result[i]=r
+            continue
+        b = batches[job]
+        if job not in updates:
+            old=b["chapters"]
+            changed={n for n in old.keys() | now.keys() if old.get(n)!=now.get(n)}
+            updates[job]=(changed,affected_text(db,book,changed) if changed else {})
+        if reusable(r,b,*updates[job]):
+            result[i]=r
+    return result
+
+
+def pending(db, book, force=False):
     import canon
 
     n, digest = stamp(db, book)
     if not n:
         raise ValueError("请先导入原著")
     rows = canon.rows(db, book, n, "", 0, resolve=False)
-    res = entity.resolve(db, book, n, rows)
-    pairs = [d for d in res["decisions"] if d["status"] == "待核" and not d["locked"]]
+    res = entity.resolve(db, book, n, rows, preview=True)
+    pairs = [d for d in res["decisions"] if d["status"] == "待核" and not d["locked"] and not d.get("deferred")]
+    if not force:
+        pairs = [d for d in pairs if not d.get("review")]
     pairs.sort(key=lambda d: (d["left"], d["right"], d["type"]))
     return pairs, dict(
         cut=n,
         digest=digest,
         seq=res["seq"],
+        revisions=entity.key(snapshots(db,book,n)),
         pairs=entity.key([(d["type"], d["left"], d["right"]) for d in pairs]),
     )
 
@@ -487,21 +596,25 @@ def enqueue(db, book, q):
     routes = doc.get("reviewers")
     validate(routes)
     db.execute("select pg_advisory_xact_lock(hashtext(%s))", (book,))
-    pairs, snap = pending(db, book)
+    force = doc.get("force") is True
+    pairs, snap = pending(db, book, force)
+    if not pairs and not force and snap["seq"] == doc.get("seq"):
+        return dict(reused=True,count=0,requests=0)
     if not pairs or doc.get("count") != len(pairs) or snap["seq"] != doc.get("seq"):
         raise ValueError("待核列表已变更，请刷新")
     return jobs.enqueue(
         db,
         book,
         "create",
-        dict(task="identity", reviewers=routes, snapshot=snap, count=len(pairs)),
+        dict(task="identity", force=force, reviewers=routes, snapshot=snap, count=len(pairs)),
     )
 
 
 def execute(db, book, job, p, progress):
     routes = p["reviewers"]
     validate(routes)
-    pairs, snap = pending(db, book)
+    force=p.get("force",False)
+    pairs, snap = pending(db, book, force)
     if snap != p["snapshot"]:
         raise ValueError("原著或裁定已更新，请重新提交复核")
     source = corpus(db, book)
@@ -512,7 +625,7 @@ def execute(db, book, job, p, progress):
         results.extend(collect(db, job, start, source, hits, pairs, routes, progress))
         progress(min(start + SIZE, len(pairs) - 1))
     db.execute("select pg_advisory_xact_lock(hashtext(%s))", (book,))
-    if pending(db, book)[1] != snap:
+    if pending(db, book, force)[1] != snap:
         raise ValueError("复核期间原著或裁定已更新，未应用本批")
     if (
         db.execute(
@@ -530,7 +643,8 @@ def execute(db, book, job, p, progress):
             values(%s,'',%s,%s,false,%s) on conflict do nothing""",
             (book, entity.key(job, item), snap["cut"], Jsonb(item)),
         )
-    remaining, _ = pending(db, book)
+    remember(db,book,job,results)
+    remaining, _ = pending(db, book,True)
     db.execute(
         "insert into fm_step values(%s,0,'identity-summary',%s) on conflict do nothing",
         (job, Jsonb(dict(total=len(pairs), pending=len(remaining)))),

@@ -59,6 +59,8 @@ export function rollingStudio(ui) {
     卷末钩子:'决定阶段收束方式。建议兑现本卷核心承诺后，通过决定或代价引出下一卷。',
     horizon:'只细跟近期分卷，远期保留弹性。推荐三卷，群像多线可提高到四至六卷。',
     each:'每章保存后等待确认。首卷校准时可开，长篇连续写作建议关闭。',
+    opening:'选案后只会将选定方向交给总纲模型。推荐先比较三种方向。希望全程少打断时可委托模型按人物动机、代价与终局可行性选案。',
+    review:'关键节点会在完卷、下卷选择、发现设定冲突时停下，首次无冲突的总纲、分卷与细纲自动采用。需要逐项改稿时选逐步确认。',
     skipDetail:'跳过首卷细纲的人工确认，阻断项仍需处理。初次使用建议关闭。',
     manualNext:'完卷核验后停在报告，暂不请求下一卷方案。需要控制费用或亲自调整方向时建议开启。'
   }
@@ -73,14 +75,18 @@ export function rollingStudio(ui) {
         '<div class="roll-cols">' +
         keys.map((k, i) => help(k,field(k, 'roll' + i, '', 'maxlength="180" placeholder="交给模型"'))).join('') +
         '</div>' +
+        help('opening',select('开篇方向','opening',[['pick','生成三案，由我选择'],['delegate','生成三案，由模型择优'],['direct','直接拟定总纲']],'pick')) +
+        help('review',select('审阅节点','review',[['key','关键节点与冲突'],['detailed','逐步确认']],'key')) +
         help('horizon',field('近期重点跟踪卷数', 'horizon', 3, 'type="number" min="1" max="12"')) +
         tick('each', '每章存稿后暂停审阅') +
-        tick('skipDetail', '首卷无阻断时自动确认细纲') +
+        tick('skipDetail', '逐步确认时跳过无冲突的首卷细纲') +
         tick('manualNext', '完卷后先停留在报告，另行启动下卷构思'),
     ) +
     '</details>'
   const config = () => ({
     ...Object.fromEntries(keys.map((k, i) => [k, input('roll' + i, app)])),
+    opening: input('opening', app) || 'pick',
+    review: input('review', app) || 'key',
     horizon: Number(input('horizon', app)),
     each: yes(app, 'each'),
     skipDetail: yes(app, 'skipDetail'),

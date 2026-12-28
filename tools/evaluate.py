@@ -34,8 +34,8 @@ def evaluate(db, book, questions):
     for text, expected in questions:
         t = perf_counter()
         warnings = []
-        trace = {}
-        hits = pg.recall(db, book, text, 20, origin=True, warnings=warnings, trace=trace)
+        trace, timings = {}, {}
+        hits = pg.recall(db, book, text, 20, origin=True, warnings=warnings, trace=trace, timings=timings)
         if warnings or not trace.get("vector"):
             raise RuntimeError("semantic retrieval was unavailable")
         trace["hybrid"] = [r["chapter"] for r in hits]
@@ -49,6 +49,8 @@ def evaluate(db, book, questions):
                 expected=expected,
                 rank=rank,
                 top5=trace["hybrid"][:5],
+                covered6=len(set(expected) & set(trace["hybrid"][:6])),
+                timings_ms=timings,
                 latency_ms=round((perf_counter() - t) * 1000, 1),
             )
         )
@@ -65,6 +67,9 @@ def evaluate(db, book, questions):
         cases=len(rows),
         seconds=round(perf_counter() - start, 2),
         p95_ms=times[math.ceil(0.95 * len(times)) - 1],
+        p95_stages_ms={k:sorted(r["timings_ms"].get(k,0) for r in rows)[math.ceil(.95*len(rows))-1]
+                       for k in sorted({k for r in rows for k in r["timings_ms"]})},
+        coverage6=sum(r["covered6"] for r in rows)/sum(len(set(r["expected"])) for r in rows),
         metrics=measures,
         results=rows,
     )

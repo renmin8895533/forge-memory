@@ -150,6 +150,9 @@ def issue(job, kind, group):
         )
         lookup = align(kind, group, answer)
     except (ValueError, KeyError, TypeError, AttributeError, models.ModelError) as exc:
+        from meter import Unresolved
+        if isinstance(exc, Unresolved):
+            raise
         if isinstance(exc, models.ModelError) and not re.search(
             "JSON|格式|上下文", str(exc)
         ):

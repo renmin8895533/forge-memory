@@ -150,7 +150,7 @@ export function workspace(ui) {
         fallback = {}
       names.forEach((k, i) => {
         profiles[k] = {}
-        for (const p of ['effort', 'context', 'output', 'temperature', 'input_price', 'output_price']) {
+        for (const p of ['effort', 'context', 'output', 'temperature', 'input_price', 'output_price','cache_price']) {
           const val = get(p + i)
           if (val !== '') profiles[k][p] = p === 'effort' ? val : Number(val)
         }
@@ -207,7 +207,8 @@ export function workspace(ui) {
             tri(
               field('温度 0–2', 'temperature' + i, p.temperature, price + ' max="2"') +
                 field('输入单价 / 百万词元', 'input_price' + i, p.input_price, price) +
-                field('输出单价 / 百万词元', 'output_price' + i, p.output_price, price),
+                field('输出单价 / 百万词元', 'output_price' + i, p.output_price, price) +
+                field('缓存命中单价 / 百万词元（可选）','cache_price'+i,p.cache_price,price),
             ) +
             select(
               '临时故障时切换至',
@@ -559,7 +560,7 @@ export function workspace(ui) {
                     ? btn(
                         '暂停',
                         async () => {
-                          await ask('pause', { job: j.id })
+                          await ask('pause', { job: j.id, expected_changed: j.changed })
                           await refresh('已请求暂停')
                         },
                         'small',
@@ -570,7 +571,7 @@ export function workspace(ui) {
                           j.params?.gate?'查看待审规划':'恢复',
                           () => j.params?.gate?navigate('auto'):['extract','refine'].includes(j.kind)? ui.resumeAnalysis(j):
                             confirmBox('恢复任务', '将继续未完成步骤，模型任务可能产生费用。', async () => {
-                              await ask('resume', { job: j.id, confirm: true })
+                              await ask('resume', { job: j.id, expected_changed: j.changed, confirm: true })
                               await refresh('已恢复')
                             }),
                           'small',
@@ -579,7 +580,7 @@ export function workspace(ui) {
                           '取消',
                           () =>
                             confirmBox('取消任务', '保留已完成结果。', async () => {
-                              await ask('cancel', { job: j.id })
+                              await ask('cancel', { job: j.id, expected_changed: j.changed })
                               await refresh('已取消')
                             }),
                           'small',
@@ -685,9 +686,32 @@ export function workspace(ui) {
       '</div>' +
       box(
         '模型用量 · '+(d.cost_total??d.costs.length)+' 组',
+        wrap(btn('本书请求与对账',()=>receipts(0),'small')+hint('估算仅按已配置单价统计。实付以手动核对的账单为准。'))+
         '<div id="cost-list">'+costRows(d)+'</div>',
       )
     )
+  }
+  async function receipts(start) {
+    const owner=book(), size=8
+    const d=await canvas('receipts',{offset:start,limit:size})
+    if (owner!==book()) return
+    const save = async (x,settlement,paid) => {
+      if(owner!==book()) throw Error('作品已更换')
+      await ask('notebook',{kind:'receipts',fact:{id:x.id,checked:x.checked,settlement,paid,confirm:settlement==='release'}})
+      await receipts(start)
+    }
+    const edit=x=>modal('核对请求 #'+x.id,stack(
+      hint('按同一账单币种核对。订阅与未扣款单列。核对不会触发模型。')+
+      field('账单实付','paid',x.paid??'','type="number" min="0" step="any"')+
+      wrap(btn('记录实付',()=>{if(!input('paid'))throw Error('请填写账单金额');return save(x,'paid',Number(input('paid')))},'primary')+
+        btn('订阅',()=>save(x,'subscription'),'small') + btn('确认未扣款',()=>save(x,'unbilled'),'small')+
+        btn('返回',()=>receipts(start),'bare'))),true)
+    modal('本书请求与对账',stack(many(d.items,x=>row(
+      split('<b>'+e('#'+x.id+' · '+x.role+' · '+x.model)+'</b>',chip(x.unresolved?'结果未知':({ok:'成功',failed:'失败',started:'待回执',unknown:'已允许重试'}[x.outcome]||x.outcome)))+
+      hint([x.started.slice(0,19),x.purpose,x.chapter&&label(x.chapter),x.version&&'提示 '+x.version,x.prefix&&'系统前缀 '+x.prefix+' 字',x.attempt&&'第 '+x.attempt+' 次',x.job&&'任务 '+x.job.slice(0,8)].filter(Boolean).join(' · '))+
+      hint([x.input==null?'无输入量':x.hits==null?'缓存未报告':'缓存 '+x.hits+' / '+x.input,x.estimated==null?'未定价':'估算 '+x.estimated,({paid:'实付 '+x.paid,subscription:'订阅',unbilled:'确认未扣款'}[x.settlement]||'未核账')].join(' · '))+
+      wrap(btn('核对账单',()=>edit(x),'small')+(x.unresolved?btn('解除重试保护',()=>confirmBox('允许重试','请先核查供应商账单和上次产物。再次恢复任务可能重复计费。',()=>save(x,'release')),'small danger'):''))),
+      '本书尚无请求。')+(d.total>size?ui.pageJump(1+Math.floor(start/size),Math.ceil(d.total/size),p=>receipts((p-1)*size)):'')),true)
   }
   function costRows(d) {
     const size=d.cost_limit||10
@@ -711,9 +735,12 @@ export function workspace(ui) {
               ) +
                 hint(
                   fmt(r.tokens) +
-                    ' 词元 · 估算 ' +
-                    Number(r.amount).toFixed(5) +
-                    (r.cache_input?' · 缓存命中 '+(100*r.cache_hits/r.cache_input).toFixed(1)+'%':' · 缓存未报告') +
+                    ' 词元 · '+[r.day,r.role,r.version].filter(Boolean).join(' · ')+
+                    (r.amount==null?' · 未定价':' · '+(r.unknown?'部分':'')+'估算 '+Number(r.amount).toFixed(5))+
+                    (r.paid!=null?' · 已核实付 '+r.paid:'')+(r.subscription?' · 订阅 '+r.subscription+' 次':'')+
+                    (r.unsettled?' · 结果未知 '+r.unsettled+' 次':'')+
+                    (r.cache_input?' · 缓存命中 '+(100*r.cache_hits/r.cache_input).toFixed(1)+'%':r.no_input===r.count?' · 无输入量':r.reported?' · 无有效分母':' · 缓存未报告') +
+                    ' · 上报 '+(r.reported||0)+'/'+r.count +
                     (r.unknown ? ' · ' + r.unknown + ' 次用量或价格缺失' : ''),
                 ),
             ),
@@ -730,5 +757,5 @@ export function workspace(ui) {
       el.innerHTML = queues(data)
     }
   }
-  return { auto:prod.auto,autoTick:prod.tick, models, canon:prod.canon, study, skills, ops, marks, annotate, reset, tick }
+  return { focusBar:prod.focusBar, auto:prod.auto,autoTick:prod.tick, models, canon:prod.canon, study, skills, ops, marks, annotate, reset, tick }
 }

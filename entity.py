@@ -29,7 +29,8 @@ def key(*parts):
 
 
 def init(db):
-    db.execute("""create table if not exists fm_identity_log(
+    db.execute("""create table if not exists fm_review_basis(book text,job text,data jsonb not null,primary key(book,job));
+ create table if not exists fm_identity_log(
  seq bigserial primary key,book text not null,lane text not null default '',stamp text not null,
  manual boolean not null,n int not null,data jsonb not null,created timestamptz default now(),
  unique(book,lane,stamp));
@@ -64,11 +65,164 @@ def evidence(x):
 def assignment(bound, t, name, n, lane):
     # A title may be inherited more than once. Do not rewrite earlier occurrences.
     history = bound.get((t, name, lane), ())
-    return next((v for start, v in history if start <= n), None)
+    return next((v for start, v, end in history if start <= n <= end), None)
 
 
-def evaluate(book, rows, passages, manual=(), corroborate=None):
+# A statement about a particular line of dialogue has a smaller scope than a
+# book-wide alias. Never turn a job title, a shared surname or co-occurrence
+# into a global key on its own.
+ADDRESS_RISK = re.compile(
+    r"冒牌|假冒|并非|认错|误叫|错认|同名|同姓|另一个|另一位|两个(?:人都|都叫)|"
+    r"接任|继任|顶替|继承.{0,4}称号|上一任|前任|新任|换了人|代[他她人]回答|"
+    r"抢(?:先|着)(?:答|说)|插嘴|不是.{0,8}(?:本人|同一|叫|他|她)|疑似|不叫|别叫|戏称|调侃"
+)
+OCCUPATION = re.compile(
+    r"^(.{1,2})(?:总|董|局|处|队|工|总裁|老板|主任|经理|董事长|医生|教授|老师|"
+    r"校长|局长|队长|书记|将军|警官|先生|女士|师傅|师父|掌柜|大夫|大人|院长)$"
+)
+
+
+def unsafe_address(text):
+    return UNCERTAIN.search(text) or SPECIAL.search(text) or ADDRESS_RISK.search(text)
+
+
+def address_cue(person, title, text):
+    """Only certify a speaker hand-off or an explicit name disclosure."""
+    if min(len(person), len(title)) < 2 or person == title:
+        return ""
+    s = re.sub(r"\s+", "", text)
+    if person not in s or title not in s.replace(person, ""):
+        return ""
+    a, b = map(re.escape, (person, title))
+    # A question about a former office holder can identify that person
+    # without implying that they still hold the office.
+    if (not unsafe_address(s.replace("上一任", ""))
+            and re.search(r"[“「]" + a + r"[？?](?:谁|是谁|哪位)[？?][”」][^“”「」]{0,20}[“「](?:上一任)?[^“”「」。，]{1,10}，也就是(?:大家口中说的|人们所说的)?" + b + r"[。”」]", s)):
+        return "问名后明确指认"
+    if unsafe_address(text):
+        return ""
+    if re.search(a + r"(?:就是|是)" + b + r"的(?:名字|本名|全名|真名)[。！；”」]?$", s):
+        return "原文点明姓名"
+    if (re.search(a + r"[，,](?:也就是|即|又称)?代号[“「]?" + b + r"(?=的|[」”。，、！？；]|$)", s)
+            or re.search(r"这位是" + a + r"[，,](?:就是)?(?:我|他|她)[^。，！？“”「」]{0,16}提到过的那位[……，,]*代号" + b + r"(?=[”」。，！]|$)", s)):
+        return "原文明确代号"
+    if re.search(r"[“「]哪个" + b + r"[？?][^“”「」]{0,24}" + a + r"(?:吧|吗)?[？?][”」][“「]正是(?:您的朋友|你说的)?" + a + r"[！。!」”]", s):
+        return "追问后明确指认"
+    nickname = title in (person[-1] * 2, "阿"+person[-1], "小"+person[0], "老"+person[0], person[-2:])
+    if nickname and re.search(r"看向" + a + r"的(?:眼神|目光)[^“”「」。！？]{0,18}[：:][“「]" + b + r"[，！,！]", s):
+        return "具名指向后呼唤乳名"
+    if re.search(r"指了指(?:对面的|身边的)?" + a + r"[：:][“「](?:你|您)?听听" + b + r"怎么说", s):
+        return "当面指认"
+    if re.search(a + r"[^“”「」。！？]{1,24}[：:][“「]我(?:就是|叫)" + b + r"[，！,。!]", s):
+        return "本场自报称呼"
+    if re.search(b + r"[^“”「」。！？]{0,34}。他(?:坚持着|径直)?[^“”「」。！？]{0,20}(?:拱了拱手|行礼)[：:][“「][^“”「」]{0,22}我叫" + a + r"[，！,。!]", s):
+        return "本场自报姓名"
+    if (re.search(a + r"[，,]?(?:也就是|又名|本名(?:是|叫)?|人称|被称为|外号(?:是|叫)?|又称|幼名|小名(?:叫)?)[「“]?(?:代号)?" + b + r"(?=[」”。，、！？；\s]|$)", s)
+            or re.search(b + r"(?:的信息[。；，](?:发现|得知)(?:他|她)?|[，,])?(?:全名|本名|真名)(?:是|叫|为)?[“「]?" + a + r"(?=[」”。，、！？；]|$)", s)):
+        return "原文点明姓名"
+    if re.search(a + r"(?:的|身旁|旁边|身边|背后|身后|身前|一旁|对面|叫住|抢着|让|替|帮|打断|示意|看着|望着|旁的)", s):
+        return ""
+    occupation = OCCUPATION.fullmatch(title)
+    if occupation and not (person.startswith(occupation[1]) or person in ("老"+occupation[1], "小"+occupation[1])):
+        return ""
+    if re.fullmatch(r"老板|老师|主任|医生|将军|先生|师父|队长|夫人|父亲|母亲|陛下|大人", title):
+        return ""
+    # Require the *reply*, not just the question, to be attributed to the
+    # proposed person. Bound both turns and never skip intervening dialogue.
+    call = r"[“「]" + b + r"[，,！!？?：:。][^“”「」]{0,80}[”」]"
+    reply = r"[“「][^“”「」]{1,80}[”」][，,]?" + a
+    if (re.fullmatch(r"(?:宫司|院长|掌柜|管家|司祭|长老|大长老|祭司|堂主|馆长|组长|局长|队长)", title)
+            and re.search(r"[“「]" + a + r"[，,！!？?][^“”「」]{0,60}[”」][“「][^“”「」]{1,48}[”」]" + b + r"(?:望向|答道|问道|应声|转身|回头|抬头)", s)):
+        return "呼名后职衔应答"
+    if re.search(call + reply + r"(?:$|[，。]|[^。！？“”「」]{0,11}(?:答|应|说|道|问|喊|抬|转|摇|望|看|听|愣|睁|点|眼里|回头|皱))", s):
+        return "呼名后本人应答"
+    if re.search(call + a + r"[^“”「」。！？]{0,32}(?:答道|应道|回应|应声|回道|回答|反问|说道)[：:，,。]", s):
+        return "点名后具名回应"
+    if re.search(r"(?:向|冲着|对着|朝着|转向|拍了拍|望向|看向|对|朝|冲)" + a +
+                 r"[，,]?(?:轻声|低声|高声|急忙|大声|恭敬地|笑着)?(?:喊|叫|唤|问|说|道)(?:道|了声|了一声)?[：:,，]?[“「]" + b + r"[，,！!？?。…”」]", s):
+        return "指名呼唤"
+    if re.search(r"[“「](?:这(?:位)?是|那(?:位)?是)" + b + r"[。，！,][^「」“”]{0,60}[”」].{0,100}?(?:见|听).{0,4}介绍自己[，,]" + a, s):
+        return "介绍后本人确认"
+    return ""
+
+
+def occurrence(x):
+    return (x.get("lane", ""), x.get("n", x.get("chapter")), x.get("revision"),
+            x["subject"], x.get("target"), x.get("quote"))
+
+
+def source_addresses(db, book, cut, items):
+    """Re-read exact, unique quotes at the requested revision, including across paragraphs."""
+    from canon import SourceAnchors
+    claims = defaultdict(list)
+    for x in items:
+        if (x.get("kind") == "别名" and category(x) == "人物" and x.get("target")
+                and not x.get("lane") and x.get("origin", True) and x["n"] <= cut
+                and not any(x.get(k) for k in ("source_changed", "rejected", "locked", "seq"))
+                and x.get("confidence") not in ("推测", "传闻", "谎言", "猜测")
+                and x.get("quote") and x.get("revision") is not None):
+            claims[x["n"]].append(x)
+    found = {}
+    if not claims:
+        return found
+    for n, rev, body in db.execute(
+        """select c.n,c.revision,c.body from fm_chapter c join fm_projection p
+        on p.book=c.book and p.n=c.n and p.lane='' and p.rev=c.revision
+        where c.origin and c.book=%s and c.n=any(%s) and c.n<=%s""",
+        (book, list(claims), cut),
+    ):
+        anchor = SourceAnchors(body, rev)
+        for x in claims[n]:
+            loc = anchor.locate(x["quote"], x["revision"])
+            if loc["status"] != "unique":
+                continue
+            a, b = x["subject"], x["target"]
+            first, last = loc["spans"][0]["pos"], loc["spans"][-1]["pos"]
+            if last - first > 3:
+                continue
+            # Include the complete attributed reply if extraction stopped
+            # at the end of the question. Do not scan for distant matches.
+            start = anchor.bounds[first-1][0]
+            # The next assertion can concern an unrelated subject. Keep
+            # uncertainty within the attribution, not a later line of speech.
+            exact = x["quote"]
+            if not unsafe_address(body[max(start, loc["start"]-22):loc["start"]]) and not re.match(
+                    r"[，,。]?(?:却|才发现|原来|其实)?(?:不是|并非|认错|冒充|假扮|替身|分身)",
+                    body[loc["end"]:loc["end"]+16]):
+                cue = address_cue(a, b, exact)
+                if cue:
+                    found[occurrence(x)] = dict(n=n, pos=first, end_pos=last, lane="",
+                                                quote=exact, cue=cue)
+                    continue
+            for end_pos in range(last, min(len(anchor.bounds), first + 2) + 1):
+                section = body[start:anchor.bounds[end_pos-1][1]]
+                if len(section) > 650 or unsafe_address(section):
+                    break
+                cue = address_cue(a, b, section)
+                if cue and a in x["quote"] and b in x["quote"].replace(a, ""):
+                    found[occurrence(x)] = dict(n=n, pos=first, end_pos=end_pos, lane="",
+                                                quote=section, cue=cue)
+                    break
+    return found
+
+
+def reviewed_addresses(review, a, b):
+    """Join only neighboring evidence from an applicable, versioned original review."""
+    refs = [x for x in review.get("evidence", ()) if x.get("pos") and not x.get("lane")]
+    paragraphs = {(x["n"], x["pos"]): x["quote"] for x in refs}
+    for (n, pos), first in paragraphs.items():
+        second = paragraphs.get((n, pos+1))
+        if not second:
+            continue
+        q = first + "\n" + second
+        cue = address_cue(a, b, q)
+        if cue and len(q) <= 650:
+            yield dict(n=n, pos=pos, end_pos=pos+1, lane="", quote=q, cue=cue)
+
+
+def evaluate(book, rows, passages, manual=(), corroborate=None, *, addressed=None):
     """Resolve all disputed names together. Author vetoes apply transitively."""
+    addressed = addressed or {}
     proposals = defaultdict(list)
     mentions = defaultdict(list)
     related = defaultdict(set)
@@ -80,11 +234,11 @@ def evaluate(book, rows, passages, manual=(), corroborate=None):
     manual = list(manual)
     reviews = {pairing(x["type"], x["left"], x["right"]): x
                for x in manual if x["op"] == "review"}
-    manual = [x for x in manual if x["op"] != "review"]
+    manual = [x for x in manual if x["op"] not in ("review","defer")]
     for event in reversed(manual):
         if event["op"] == "assign":
             bound[event["type"], event["left"], event.get("lane", "")].append(
-                (event["at"], event["right"])
+                (event["at"], event["right"],event.get("until",10**9))
             )
     for periods in bound.values():
         periods.sort(key=lambda item: item[0], reverse=True)
@@ -451,6 +605,7 @@ def evaluate(book, rows, passages, manual=(), corroborate=None):
             continue
         d["review"] = {f:r[f] for f in ("verdict","models","notes","reviews","expanded","reason","evidence")}
         d["review"]["context"] = r.get("context", [])
+        d["review"]["rounds"] = r.get("rounds", [])
         # A plausible match may only become pending during the shared-owner
         # pass below. Attach its audit evidence now, without forcing a link.
         if d["status"] != "待核" and r["verdict"] != "different":
@@ -471,6 +626,63 @@ def evaluate(book, rows, passages, manual=(), corroborate=None):
             alias = k[1] if x["subject"] == k[2] else k[2]
             if alias != x["subject"]:
                 owners[k[0], alias].add(x["subject"])
+    # Evaluate source-backed evidence only after applying explicit vetoes
+    # and review overrides. Single occurrences stay local to the exact quote.
+    contexts = {}
+    for d in decisions:
+        if d["type"] != "人物" or d["locked"]:
+            continue
+        k = pairing(d["type"], d["left"], d["right"])
+        if d["against"] or d["status"] != "待核":
+            # A relationship between two unnamed parties does not refute
+            # an explicit codename in this passage. Never lift the global veto.
+            if (d["against"] and d.get("review", {}).get("verdict") != "different"
+                    and all(z.get("reason") == "独立人物关系" and d["left"] not in z.get("quote", "")
+                            and d["right"] not in z.get("quote", "") for z in d["against"])
+                    and not any(node[:2] in (("人物", k[1]), ("人物", k[2])) for node in bound)):
+                for x in proposals[k]:
+                    v = addressed.get(occurrence(x))
+                    if v and v["cue"] == "原文明确代号":
+                        contexts[occurrence(x)] = v
+                        d.setdefault("address_evidence", []).append(v)
+            continue
+        claims = [x for x in proposals[k] if x["kind"] == "别名" and x.get("target")
+                  and pairing("人物", x["subject"], x["target"]) == k]
+        review = d.get("review") or {}
+        votes = review.get("reviews", [])
+        if not claims or "different" in votes or k in blocked:
+            continue
+        person, title = claims[0]["subject"], claims[0]["target"]
+        if any(node[:2] in (("人物", person), ("人物", title)) for node in bound):
+            continue
+        anchors = {occurrence(x): addressed[occurrence(x)] for x in claims
+                   if occurrence(x) in addressed}
+        if not anchors:
+            continue
+        contexts.update(anchors)
+        verified = {(v["n"], v["pos"]): v for v in anchors.values()}
+        joint = votes == ["same", "same"] and len(set(review.get("models", ()))) == 2
+        if joint:
+            for v in reviewed_addresses(review, person, title):
+                verified.setdefault((v["n"], v["pos"]), v)
+        d["address_evidence"] = list(verified.values())[:6]
+        # Require distinct chapters, distinct text, unambiguous ownership
+        # and no evidence of succession, impersonation or mistaken identity.
+        contested = any(len(owners["人物", name]) > 1 for name in (person, title))
+        danger = any(unsafe_address(x.get("quote", "")) for x in
+                     [*claims, *review.get("evidence", ()), *review.get("context", ())])
+        independent = any(x["n"] != y["n"] and x["quote"] != y["quote"]
+                          for x, y in combinations(verified.values(), 2))
+        scope_only = any(v["cue"].startswith(("本场", "追问", "呼名后职衔", "问名后")) for v in verified.values())
+        if (independent and not contested and not danger and not scope_only
+                and (joint or (not review and all(v["cue"] == "原文点明姓名"
+                                                 for v in verified.values())))):
+            d.update(status="关联", alias_type="称谓", confidence=0.96,
+                     reason="独立章节中点名、本人应答或姓名揭示相互印证")
+        elif (all(occurrence(x) in anchors for x in claims)
+              and not contested and not danger):
+            d.update(status="本处确认", alias_type="称谓",
+                     reason="本处原文已确认，未将其他章节的同名或职衔归给此人")
     splits = {k for k, v in locks.items() if v["op"] == "split"}
 
     def shared(node):
@@ -567,7 +779,11 @@ def evaluate(book, rows, passages, manual=(), corroborate=None):
         for name in [v["canonical_name"], *v["aliases"]]
     }
     return dict(
-        profiles=profiles, decisions=decisions, index=idx, bound=dict(bound), book=book
+        profiles=profiles, decisions=decisions, index=idx, bound=dict(bound), book=book,
+        contexts=contexts, separations={
+            pairing(d["type"], d["left"], d["right"]): d["reason"] for d in decisions
+            if d["status"] == "分离" and (d["locked"] or d.get("review", {}).get("verdict") == "different")
+        }
     )
 
 
@@ -608,13 +824,11 @@ def log(db, book, cut, lane, upto):
             live[seq] = d
     if any(x["op"] == "review" for x in live.values()):
         import identity_review
-        horizon = identity_review.stamp(db, book)
-        live = {seq:x for seq,x in live.items() if x["op"] != "review" or
-                (x["at"],x["digest"]) == horizon}
+        live = identity_review.applicable(db,book,cut,live)
     return events, live
 
 
-def resolve(db, book, cut, items, lane="", upto=0):
+def resolve(db, book, cut, items, lane="", upto=0, *, preview=False):
     events, live = log(db, book, cut, lane, upto)
 
     # An indexed lookup cache stores only source paragraphs that can reveal an identity.
@@ -662,14 +876,19 @@ def resolve(db, book, cut, items, lane="", upto=0):
             ]
         return []
 
-    result = evaluate(book, items, candidates(), live.values(), corroborate)
+    result = evaluate(book, items, candidates(), live.values(), corroborate,
+                      addressed=source_addresses(db, book, cut, items))
     result["seq"] = events[-1][0] if events else 0
     result["audit"] = [
         dict(seq=i, **x, created=dt, active=i in live) for i, x, dt in reversed(events)
     ]
+    deferred={d["decision"]:seq for seq,d in live.items()
+              if d["op"]=="defer" and d.get("lane","")==lane}
     for d in result["decisions"]:
         d["id"] = key(book, lane, d)
-    if result["decisions"]:
+        if d["id"] in deferred:
+            d["deferred"]=deferred[d["id"]]
+    if result["decisions"] and not preview:
         db.execute(
             """insert into fm_identity_log(book,lane,stamp,n,manual,data)
     select %s,%s,obj->>'id',%s,false,obj from jsonb_array_elements(%s::jsonb) obj on conflict do nothing""",
@@ -721,6 +940,18 @@ def apply(items, res, *, graph=False):
                         or other,
                     )
                 )
+                excluded = res.get("separations", {}).get(pairing(t, name, other))
+                if excluded and not override and not assignment(res["bound"], t, other, n, x.get("lane", "")):
+                    # A disallowed alias is not an open ambiguity. Keep the
+                    # source fact in history without reintroducing the link.
+                    x.update(identity_excluded=excluded, rejected=True)
+                    continue
+                local = res.get("contexts", {}).get(occurrence(x)) if x.get("origin", True) else None
+                if local and (not p or q is not p):
+                    x["context_identity"] = local["cue"]
+                    if graph:
+                        x["entity_type"] = t
+                    continue
                 if not p or q is not p:
                     x["pending"] = True
                     x["unresolved_identity"] = True
@@ -730,6 +961,41 @@ def apply(items, res, *, graph=False):
                 elif graph:
                     x["entity_type"] = t
     return items
+
+
+def review_group(d):
+    """A sorting suggestion, never authority to retype or merge an entity."""
+    opinion = d.get("review") or {}
+    votes = opinion.get("reviews") or []
+    if not votes:
+        return "待取证"
+    notes = " ".join(opinion.get("notes", []))
+    if d["type"] == "人物" and re.search("地名|地点|经文|物品|丹药|地理|药物", notes):
+        place = r"(?:村|乡|镇|市|县|城|公园|山庄|山脉|山谷|街|寺|岛|码头)$"
+        obj = r"(?:经|典|册|丸|丹|药|剑|器|符)$"
+        for pattern, kind in ((place,"地点"),(obj,"物品")):
+            if all(re.search(pattern,d[k]) for k in ("left","right")):
+                d["suggested_type"]=kind
+                return "核对类型"
+    if len(set(votes))>1:
+        return "意见不同"
+    return "佐证不足" if votes[0]!="unsure" else "按情境区分"
+
+
+def affected(rows,doc,lane,limit):
+    """Show possible direct references, not a promise that all will change."""
+    start=doc.get("at",1)
+    end=doc.get("until") if doc.get("op")=="assign" else None
+    end=limit if end is None else end
+    if type(start)!=int or type(end)!=int or not 1<=start<=end<=limit:
+        raise ValueError("选择有效的章节范围")
+    names=[s.strip() for s in (doc.get("left"),doc.get("right")) if isinstance(s,str) and s.strip()]
+    if len(set(names))!=2:
+        raise ValueError("请填写不同的称谓")
+    refs=[x for x in rows if x.get("lane","")==lane and start<=x["n"]<=end and
+          any(s in (x.get("subject"),x.get("target"),*x.get("aliases",[])) for s in names)]
+    return dict(chapters=sorted(set(x["n"] for x in refs)),count=len(refs),
+                locks=sum(bool(x.get("locked")) for x in refs),start=start,end=end)
 
 
 def dashboard(db, book, q):
@@ -751,15 +1017,21 @@ def dashboard(db, book, q):
             raise ValueError("找不到手稿")
         cut, upto = row
     rows = canon.rows(db, book, cut, lane, upto, resolve=False)
-    r = resolve(db, book, cut, rows, lane, upto)
     doc = q.fact or {}
     if q.action == "notebook":
         db.execute("select pg_advisory_xact_lock(hashtext(%s))", (book,))
+        rows = canon.rows(db, book, cut, lane, upto, resolve=False)
+    r = resolve(db, book, cut, rows, lane, upto, preview=doc.get("preview") is True)
+    if q.action == "canvas" and doc.get("preview") is True:
+        if doc.get("seq")!=r["seq"]:
+            raise ValueError("消歧版本已变化，请刷新")
+        return affected(rows,doc,lane,upto if lane else cut)
+    if q.action == "notebook":
         events, active = log(db, book, cut, lane, upto)
         if doc.get("seq") != (events[-1][0] if events else 0):
             raise ValueError("消歧版本已变化，请刷新")
         op = doc.get("op")
-        if op not in ("merge", "split", "undo", "assign"):
+        if op not in ("merge", "split", "undo", "assign", "defer"):
             raise ValueError("未知消歧操作")
         reason = doc.get("reason")
         if not isinstance(reason, str) or not 1 <= len(reason.strip()) <= 360:
@@ -768,6 +1040,11 @@ def dashboard(db, book, q):
         if type(at) is not int or not 1 <= at <= (upto if lane else cut):
             raise ValueError("请选择有效章序")
         event = dict(reason=reason, op=op, at=at, lane=lane)
+        if op == "assign" and doc.get("until") is not None:
+            end=doc["until"]
+            if type(end) is not int or end<at or end>(upto if lane else cut):
+                raise ValueError("结束章需在生效章与已写末章之间")
+            event["until"]=end
         if op == "undo":
             prev = doc.get("previous")
             if type(prev) != int or prev not in active or active[prev]["lane"] != lane:
@@ -785,6 +1062,13 @@ def dashboard(db, book, q):
             ):
                 raise ValueError("请填写不同的称谓")
             event.update(type=t, left=a.strip(), right=b.strip())
+            if op=="defer":
+                match=next((d for d in r["decisions"] if d["id"]==doc.get("decision")
+                    and d["status"]=="待核" and not d.get("deferred")
+                    and (d["type"],d["left"],d["right"])==(t,a,b)),None)
+                if match is None:
+                    raise ValueError("候选已发生变化，请刷新")
+                event.update(decision=match["id"])
         seq = db.execute(
             "insert into fm_identity_log(book,lane,stamp,n,manual,data) values(%s,%s,%s,%s,true,%s) returning seq",
             (book, lane, key(event, r["seq"]), event["at"], Jsonb(event)),
@@ -797,14 +1081,23 @@ def dashboard(db, book, q):
         )
     if doc.get("cases") is not None:
         return grade(r, doc["cases"])
+    groups = defaultdict(int)
+    for d in r["decisions"]:
+        if d["status"] == "待核":
+            d["group"]=review_group(d)
+            if not d.get("deferred"):
+                groups[d["group"]]+=1
     query = q.query.strip()
     decisions = [x for x in r["decisions"] if not query or query in str(x)]
     profiles = [x for x in r["profiles"].values() if not query or query in str(x)]
-    if q.mode == "pending":
-        decisions = [x for x in decisions if x["status"] == "待核"]
+    if q.mode.startswith("group-"):
+        decisions=[d for d in decisions if d.get("group")==q.mode[6:]]
+    if q.mode in ("pending","deferred") or q.mode.startswith("group-"):
+        decisions = [x for x in decisions if x["status"]=="待核"
+                     and bool(x.get("deferred"))==(q.mode=="deferred")]
     if q.mode == "reviewed":
         decisions = [x for x in decisions if x.get("review") and x["status"] != "待核"]
-    eligible = [x for x in r["decisions"] if x["status"] == "待核" and not x["locked"]]
+    eligible = [x for x in r["decisions"] if x["status"] == "待核" and not x["locked"] and not x.get("deferred")]
     reviewed = [x for x in r["decisions"] if x.get("review")]
     latest = next((x for x in r["audit"] if x["op"] == "review" and x["active"]), {})
     decisions.sort(key=lambda x: (x["status"] != "待核", x["left"]))
@@ -823,7 +1116,9 @@ def dashboard(db, book, q):
             "select count(*) from fm_identity_log where book=%s and not manual and data->>'op' is distinct from 'review' and lane=%s",
             (book, lane),
         ).fetchone()[0],
-        pending=sum(d["status"] == "待核" for d in r["decisions"]),
+        pending=sum(groups.values()),
+        deferred=sum(bool(d.get("deferred")) for d in r["decisions"]),
+        groups=dict(groups),
         reviewable=len(eligible),
         previously_reviewed=sum(bool(x.get("review")) for x in eligible),
         resolved=sum(x["status"] != "待核" for x in reviewed),

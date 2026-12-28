@@ -282,6 +282,7 @@ def record(db, book, job, n, rev, volume, selection, diagnostics, info):
     )
     data = dict(
         **info,
+        volume=volume,
         examples=examples,
         scores=scores,
         weights=weights,
@@ -321,6 +322,11 @@ def record(db, book, job, n, rev, volume, selection, diagnostics, info):
                     y["name"] == k and y["version"] == active[0] for y in r["skills"]
                 )
             ]
+            # Independent volumes, never count two revisions of the same chapter.
+            other=next((r for r in applied if r.get("volume") and r["volume"]!=volume),None)
+            if other and applied and dim in applied[0]["weak"] and dim in other["weak"]:
+                revert(db, book, k, active[0], "跨卷同类场景重复退化，撤回")
+                continue
             if len(applied) >= 2 and all(dim in r["weak"] for r in applied[:2]):
                 revert(db, book, k, active[0], "发布后两章同项退化，撤回")
                 continue
@@ -760,6 +766,12 @@ def view(db, book, q):
             (book,),
         )
     ]
+    coverage={(name,v):(n,vols) for name,v,n,vols in db.execute("""
+        select s->>'name',s->>'version',count(distinct (q.job,q.n)),count(distinct (q.job,q.volume))
+        from fm_quality q cross join lateral jsonb_array_elements(q.data->'skills') s
+        where q.book=%s and not (q.data?'superseded') group by 1,2""",(book,))}
+    for v in versions:
+        v["observed"],v["volumes"]=coverage.get((v["skill_id"],str(v["version"])),(0,0))
     history = db.execute(
         "select skill_id,version,action,reason,created::text from fm_skill_audit where book=%s order by seq desc limit 40",
         (book,),

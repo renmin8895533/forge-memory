@@ -527,6 +527,7 @@ function FmLibrary(p) {
     s.jobs.length > 0 &&
       fmD(
         'fm-block',
+        s.focus?.decisions>0 && fmTxt('fm-meta','有 '+s.focus.decisions+' 项写作决定等待处理，已生成内容保留。'),
         fmTitle('近期任务'),
         s.jobs.map((j) =>
           h(
@@ -545,14 +546,14 @@ function FmLibrary(p) {
                       ['index', 'import', 'outline'].includes(j.kind) ||
                       window.confirm('恢复后可能继续将书稿发送给模型并发生费用，确认继续？')
                     )
-                      return submit('resume', { job: j.id })
+                      return submit('resume', { job: j.id, expected_changed: j.changed })
                   },
                   'small',
                 ),
               ['running', 'queued'].includes(j.status) &&
-                fmBtn('暂停', () => submit('pause', { job: j.id }), 'small'),
+                fmBtn('暂停', () => submit('pause', { job: j.id, expected_changed: j.changed }), 'small'),
               ['failed', 'paused', 'queued'].includes(j.status) &&
-                fmBtn('取消', () => submit('cancel', { job: j.id }), 'small'),
+                fmBtn('取消', () => submit('cancel', { job: j.id, expected_changed: j.changed }), 'small'),
             ),
             j.error && h('p', { className: 'fm-error' }, j.error),
           ),
@@ -594,7 +595,7 @@ function FmLibrary(p) {
             fmBtn('检索原文', () => switchTab('search'), 'main', 'search'),
             s.remaining > 0 &&
               fmBtn('补建向量', () => submit('index'), '', null, { disabled: active || !!busy }),
-            fmBtn('续写状态卡', () => switchTab('card'), '', 'book'),
+            fmBtn('核对人物与线索', () => switchTab('review'), '', 'book'),
             fmBtn(
               '提取记忆',
               () => {
@@ -961,9 +962,16 @@ function FmReader({ chapter: c, state, back, inspect, edit, setMessage, setError
   const max = c.origin ? state?.source : state?.latest
   const prev = () => inspect({ origin: c.origin, chapter: c.chapter - 1 })
   const next = () => inspect({ origin: c.origin, chapter: c.chapter + 1 })
-  const target =
-    c.focus ||
-    c.paragraphs.find((p) => c.quote && (p.text.includes(c.quote) || c.quote.includes(p.text)))?.pos
+  const anchor = c.anchors?.find(a => c.quote && a.quote === c.quote)
+  const spans = anchor?.status === 'unique' ? anchor.spans : []
+  const target = c.focus || spans[0]?.pos ||
+    (!anchor && c.paragraphs.find((p) => c.quote && p.text.includes(c.quote))?.pos)
+  const highlighted = r => {
+    const span = spans.find(s => s.pos === r.pos)
+    if (!span) return anchor ? r.text : fmMark(r.text, c.quote)
+    const a = Array.from(r.text)
+    return h(Fragment, null, a.slice(0,span.start).join(''),h('mark',null,a.slice(span.start,span.end).join('')),a.slice(span.end).join(''))
+  }
   useEffect(() => {
     const id = requestAnimationFrame(() => focus.current?.scrollIntoView({ block: 'center' }))
     return () => cancelAnimationFrame(id)
@@ -1029,7 +1037,7 @@ function FmReader({ chapter: c, state, back, inspect, edit, setMessage, setError
             id: 'fm-p-' + r.pos,
           },
           fmTxt('fm-seq', r.pos),
-          fmMark(r.text, c.quote),
+          highlighted(r),
         ),
       ),
     ),

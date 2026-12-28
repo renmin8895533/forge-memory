@@ -99,6 +99,7 @@ def save(db, book, data, names):
             "output": (128, 512000),
             "temperature": (0, 2),
             "input_price": (0, 1000000),
+            "cache_price": (0, 1000000),
             "output_price": (0, 1000000),
         }
         clean = {}
@@ -166,9 +167,10 @@ def tune(task, role=None):
     task.max_tokens = output
 
 
-def cost(profile, a, b):
+def cost(profile, a, b, hits=None):
     if a is not None and b is not None and all(k in profile for k in ("input_price", "output_price")):
-        return (profile["input_price"] * a + profile["output_price"] * b) / 1_000_000
+        discount=(profile["input_price"]-profile.get("cache_price",profile["input_price"]))*(hits or 0)
+        return (profile["input_price"] * a + profile["output_price"] * b - discount) / 1_000_000
     return None
 
 

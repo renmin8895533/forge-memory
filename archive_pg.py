@@ -5,6 +5,7 @@ import json
 import os
 import re
 from collections import Counter
+from time import perf_counter
 
 import psycopg
 
@@ -44,6 +45,7 @@ def init(db):
     """)
     import atelier
     import canon
+    import citations
     import continuity
     import jobs
     import hub
@@ -52,7 +54,7 @@ def init(db):
     import reading
     import writing
 
-    for module in (jobs, lore, model_router, writing, continuity, reading, atelier, hub, canon):
+    for module in (jobs, lore, model_router, writing, continuity, reading, atelier, hub, canon, citations):
         module.init(db)
     import passages
     passages.init(db)
@@ -292,6 +294,53 @@ def chapter(db, book, origin, n):
     )
 
 
+def follow_terms(query, passages):
+    """Look up quoted names or a shared object only for explicit identity/time questions."""
+    if not passages:
+        return [], False
+    if re.search(r"真名|本名|何人|是谁|同名|同一人|身份|化名|别名|称呼", query):
+        terms = []
+        for body in passages[:2]:
+            for value in re.findall(r'[“「『‘"]([一-鿿]{2,16})', body[:420]):
+                terms.append(value[:2])
+        return list(dict.fromkeys(terms))[:2], True
+    if re.search(r"先后|时间线|按.{0,8}时间|时间顺序|按序|过程|最早", query):
+        counts = Counter()
+        for body in passages[:6]:
+            counts.update(dict.fromkeys((v for v in tokens(body[:420]) if len(v)==2), 1))
+        return [v for v,n in counts.most_common() if n >= 2 and v not in query
+                and v not in {"一个","没有","又是","他们","已经","突然","自己","知道","看着","那天"}][:2], False
+    return [], False
+
+
+def follow_sources(db, scope, query, hits):
+    """Recover at most two possible premises. Never grant identity from a word match."""
+    terms, identity = follow_terms(query, [h["text"] for h in hits])
+    if not terms:
+        return hits
+    rows = db.execute("""
+        select p.id,c.origin,c.n,p.pos,p.body from fm_word w
+        join fm_para p on p.id=w.para join fm_chapter c on c.id=p.chapter
+        where w.term=any(%s) and c.book=%s and c.origin=coalesce(%s::boolean,c.origin)
+        and c.n between %s and %s
+        and (not %s or p.body ~ '叫|姓|名|称|喊|号|唤|同一人|就是|实为')
+        group by p.id,c.id order by count(*) desc,c.n,p.pos,p.id limit 2
+    """, (terms, *scope, identity)).fetchall()
+    seen = {(h["origin"], h["chapter"], h["paragraph"]) for h in hits[:6]}
+    extras = []
+    for _, origin, n, pos, body in rows[:2 if identity else 1]:
+        if (origin,n,pos) not in seen:
+            extras.append(dict(origin=origin, chapter=n, paragraph=pos, text=body,
+                               ranks={"context":len(extras)+1}, score=0.0))
+    if not extras:
+        return hits
+    keys = {(h["origin"],h["chapter"],h["paragraph"]) for h in extras}
+    rest = [h for h in hits if (h["origin"],h["chapter"],h["paragraph"]) not in keys]
+    # Keep the strongest hits and surface the supplementary source inside the first six.
+    offset = 6 - len(extras)
+    return rest[:offset] + extras + rest[offset:]
+
+
 def recall(
     db,
     book,
@@ -304,7 +353,15 @@ def recall(
     end=None,
     warnings=None,
     trace=None,
+    timings=None,
 ):
+    wall = perf_counter()
+    def mark(key, start):
+        end = perf_counter()
+        if timings is not None:
+            timings[key] = round(timings.get(key, 0) + (end - start) * 1000, 3)
+        return end
+
     if not query.strip() or not 1 <= limit <= 20:
         raise ValueError("invalid query")
     if start < 1 or end is not None and end < start:
@@ -313,6 +370,8 @@ def recall(
     query = query.strip()
     # BM25 with k1=1.2 and b=0.75, document = one paragraph.
     words = list(dict.fromkeys(tokens(query)))[:96]
+    # Cutoff and term frequencies vary drastically across chapters. Reusing a generic
+    # prepared plan can turn the posting-list join into a full scan on long books.
     lexical = db.execute(
         """
       WITH corpus AS MATERIALIZED (
@@ -326,6 +385,7 @@ def recall(
                     (freq+1.2*(0.25+0.75*size/av))) DESC,id LIMIT 60
       """,
         (*scope, words),
+        prepare=False,
     ).fetchall()
     # An exact name or sentence is useful even when it is a single CJK character.
     exact = []
@@ -336,11 +396,14 @@ def recall(
             AND strpos(lower(p.body),lower(%s))>0
             ORDER BY length(p.body),p.id LIMIT 60""",
             (*scope, query),
+            prepare=False,
         ).fetchall()
+    phase = mark("lexical_ms", wall)
     semantic = []
     if hybrid:
         try:
             vec = encode([query])[0]
+            phase = mark("encode_ms", phase)
             with db.transaction():
                 semantic = speed.semantic(db, scope, vec)
             if not semantic and warnings is not None:
@@ -349,12 +412,14 @@ def recall(
             if warnings is None:
                 raise
             warnings.append("向量服务暂不可用，已回退到关键词检索")
+    phase = mark("vector_db_ms" if hybrid and semantic else "fallback_ms", phase)
     scores = Counter()
     positions = {}
     for name, hits in [("bm25", lexical), ("vector", semantic), ("exact", exact)]:
         for rank, (pid,) in enumerate(hits, 1):
             scores[pid] += {"bm25": 1.0, "vector": 1.6, "exact": 2.8}[name] / (4 + rank)
             positions.setdefault(pid, {})[name] = rank
+    phase = mark("rerank_ms", phase)
     if trace is not None:
         ids = list(positions)
         chapters = dict(
@@ -392,6 +457,11 @@ def recall(
                 score=round(scores[pid], 6),
             )
         )
+    phase = mark("fetch_ms", phase)
+    if origin is True and limit >= 6 and len(result) >= 6:
+        result = follow_sources(db, scope, query, result)[:limit]
+    mark("follow_ms", phase)
+    mark("retrieval_ms", wall)
     return result
 
 

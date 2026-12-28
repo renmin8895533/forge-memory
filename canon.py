@@ -4,13 +4,15 @@ import hashlib
 import json
 import re
 from collections import defaultdict
+from time import perf_counter
 
 from psycopg.types.json import Jsonb
 
 import archive_pg as pg
+import citations
 
 KINDS = "人物 状态 别名 知情 关系 事件 地点 势力 物品 物资 世界观 伏笔 发展 回收 能力 债务 规则".split()
-FIELDS = "entity_type subject identity target target_identity kind attribute value detail quote time owner location condition reason via scope confidence effect consequence requires perspective facet".split()
+FIELDS = "topic audience belief entity_type subject identity target target_identity kind attribute value detail quote time owner location condition reason via scope confidence effect consequence requires perspective facet".split()
 HIGH = {
     "死亡",
     "失踪",
@@ -55,7 +57,7 @@ ABSENT = {
 }
 HEDGES = r"传闻|听说|据说|谣言|似乎|猜测|怀疑|可能|多半|自称|谎称|误以为|以为|疑似|声称|或许|未证实"
 UNKNOWN = {"传闻", "猜测", "谎言", "误解", "推测", "未核实", "对话"}
-PROMPT = """另附 changes 数组。人物异名必须提供同段身份揭示，kind=别名 时 subject 为主名称，target 为别称，entity_type 为类型。不要把同名、冒名等同于别名。限本章已兑现的事实变更，不把计划当事实。每条含 kind、subject、detail、quote（同一自然段逐字连续引文，6至70字，若有重复须带同段独有的上下文，不跨段拼接）。kind 限人物、状态、别名、关系、知情、伏笔、发展、回收、能力、物品、事件、地点、规则、债务。伏笔和债务用既有短名，部分回收须明确。status 请用 attribute 和 value 成对描述，如 生死/死亡、位置/东门、持有/转交。知情的 subject 是人物，target 是秘密内容，scope 为已知/未知/误解/作者，via 记传播途径。可选 time 故事时间、tick 明确可比的故事时间序号、perspective 当前/回忆/预想、condition 重新生效条件、owner 持有人、quantity 数量、location 地点、requires 前因、consequence 后果、facet 肉体或魂魄、confidence 正文/传闻/猜测/谎言/对话。新承诺必须登记债务。"""
+PROMPT = """另附 changes 数组。人物异名必须提供同段身份揭示，kind=别名 时 subject 为主名称，target 为别称，entity_type 为类型。不要把同名、冒名等同于别名。限本章已兑现的事实变更，不把计划当事实。每条含 kind、subject、detail、quote（同一自然段逐字连续引文，6至70字，若有重复须带同段独有的上下文，不跨段拼接）。kind 限人物、状态、别名、关系、知情、伏笔、发展、回收、能力、物品、事件、地点、规则、债务。伏笔和债务用既有短名，部分回收须明确。status 请用 attribute 和 value 成对描述，如 生死/死亡、位置/东门、持有/转交。知情的 subject 是人物，target 是秘密内容，topic 采用稳定事件名，scope 为已知/未知/误信/听说/存疑/已纠正/作者/公开，via 记传播途径，不明写未说明，belief 仅写该角色实际相信的命题，audience 为保密/线索/已揭露。读者知道与角色知道分别记录。可选 time 故事时间、tick 明确可比的故事时间序号、perspective 当前/回忆/预想、condition 重新生效条件、owner 持有人、quantity 数量、location 地点、requires 前因、consequence 后果、facet 肉体或魂魄、confidence 正文/传闻/猜测/谎言/对话。新承诺必须登记债务。"""
 RULES = """以校验资料为约束。历史、传闻、角色知识和计划分别处理，人物只知道其有证据获知的事。禁止凭空复活、重开已废弃或已完结线索、恢复物品或能力。久未露面要先建立因果和路程。回忆不能改变现状。冲突时核对原文，未证实不作为事实。不得为满足结局而编造例外。"""
 
 
@@ -77,6 +79,43 @@ def init(db):
 
 def ident(*keys):
     return hashlib.sha256(json.dumps(keys, ensure_ascii=False).encode()).hexdigest()[:24]
+
+
+class SourceAnchors:
+    """Read-only coordinates for legacy evidence. Never change a fact's validity."""
+
+    def __init__(self, body, revision):
+        self.body = body
+        self.revision = revision
+        self.digest = hashlib.sha256(body.encode("utf-8")).hexdigest()
+        self.bounds = []
+        cursor = 0
+        for part in paragraphs(body):
+            start = body.index(part, cursor)
+            cursor = start + len(part)
+            self.bounds.append((start, cursor))
+
+    def locate(self, quote, revision):
+        """Offsets are half-open Unicode code-point ranges, with original gaps intact."""
+        result = dict(revision=self.revision, digest=self.digest, spans=[])
+        if revision != self.revision:
+            return dict(result, status="stale")
+        if not isinstance(quote, str) or not quote.strip():
+            return dict(result, status="missing")
+        start = self.body.find(quote)
+        if start < 0:
+            return dict(result, status="missing")
+        if self.body.find(quote, start + 1) >= 0:
+            return dict(result, status="multiple")
+        end = start + len(quote)
+        spans = [
+            dict(pos=i, start=max(0, start - a), end=min(end, b) - a)
+            for i, (a, b) in enumerate(self.bounds, 1)
+            if a < end and b > start
+        ]
+        if not spans:
+            return dict(result, status="missing")
+        return dict(result, status="unique", start=start, end=end, spans=spans)
 
 
 def paragraphs(body):
@@ -284,6 +323,8 @@ def ingest(db, book, lane, n, rev, body, groups):
         """insert into fm_projection values(%s,%s,%s,%s) on conflict(book,lane,n) do update set rev=excluded.rev where fm_projection.rev<excluded.rev""",
         (book, lane, n, rev),
     )
+    if not lane:
+        citations.updated(db, book, n, rev, body)
     return len(data)
 
 
@@ -300,7 +341,7 @@ def sync(db, book, cut):
 
 def decide(db, book, doc):
     op = doc.get("op")
-    if op not in ("lock", "confirm", "reject", "abandon", "correct", "undo"):
+    if op not in ("lock", "confirm", "reject", "abandon", "correct", "undo","knowledge"):
         raise ValueError("请选择处理方式")
     why = doc.get("reason")
     if not isinstance(why, str) or not 1 <= len(why.strip()) <= 400:
@@ -336,6 +377,17 @@ def decide(db, book, doc):
                 raise ValueError("引文有多处匹配，请先选择原文出处")
             hit = original["candidates"][i]
             patch.update({k: hit[k] for k in ("pos", "start", "end")})
+        if op=="knowledge":
+            if original["domain"]!="知情" or doc.get("scope") not in ("已知","公开","听说","存疑","未知","误信","已纠正","作者"):
+                raise ValueError("请选择知情状态")
+            if doc.get("audience") not in ("保密","线索","已揭露"):
+                raise ValueError("请选择读者所知范围")
+            for field in ("topic","target","via","scope","audience","belief"):
+                value=doc.get(field,"")
+                if not isinstance(value,str) or len(value)>120 or (not value.strip() and field not in ("belief","via")):
+                    raise ValueError("请核实事件和消息内容，每项限120字")
+                patch[field]=value.strip()
+            patch["via"]=patch["via"] or "未说明"
         if op == "abandon":
             if original["domain"] != "伏笔":
                 raise ValueError("请选择伏笔")
@@ -362,7 +414,7 @@ def decide(db, book, doc):
     return {"seq": seq, "affected": affected, "review_from": effective}
 
 
-def rows(db, book, cut, lane="", upto=0,resolve=True):
+def rows(db, book, cut, lane="", upto=0,resolve=True, *, preview=False):
     sync(db, book, cut)
     out = []
     for ref, ln, n, rev, d, stamp, current, seq, patch, why, at in db.execute(
@@ -391,7 +443,7 @@ def rows(db, book, cut, lane="", upto=0,resolve=True):
         out.append(x)
     if resolve and out:
         import entity
-        entity.apply(out,entity.resolve(db,book,cut,out,lane,upto))
+        entity.apply(out,entity.resolve(db,book,cut,out,lane,upto,preview=preview))
     return out
 
 
@@ -408,7 +460,7 @@ def project(items, now=None):
         aliases[name].add(key)
         for alias in x.get("aliases", []):
             aliases[alias].add(key)
-        if x["kind"] == "别名" and x.get("target"):
+        if x["kind"] == "别名" and x.get("target") and not x.get("context_identity"):
             aliases[x["target"]].add(key)
     # Resolve unqualified occurrences of an alias as an independent identity.
     unique = {}
@@ -453,7 +505,10 @@ def project(items, now=None):
             continue
         if k == "关系":
             group = (k, *sorted((key, peer)))
-        elif k in ("知情", "能力"):
+        elif k == "知情":
+            # A missing object is not evidence that two reports refer to the same secret.
+            group = (k, key, x.get("topic") or x.get("target") or x["id"])
+        elif k == "能力":
             group = (k, key, peer or x.get("attribute", ""))
         elif k in ("物品", "债务") and x.get("kind") == "物资":
             group = (k, peer or key)
@@ -521,6 +576,7 @@ def evidence(x):
             "owner",
             "quantity",
             "via",
+            "topic","audience","belief",
             "scope",
             "requires",
             "consequence",
@@ -586,7 +642,37 @@ def risk(x):
     return ""
 
 
-def report(db, book, cut, signal, lane="", upto=0, *, now=None, hybrid=True, items=None):
+def needs(direct, signal):
+    """Prefer current constraints and contrary evidence over a merely similar past scene."""
+    focus=[x for x in direct if x.get("domain") in ("生命","关系","知情","能力","物品","债务","伏笔","规则")]
+    current=[x for x in focus if x["validity"]=="当前"]
+    uncertain=[x for x in focus if x["validity"] in ("待核","变更待核")]
+    gaps=[]
+    if any(x.get("domain")=="知情" and (not x.get("scope") or not x.get("target") or not x.get("via"))
+           for x in focus[:12]) and re.search("秘密|泄露|知道|身世|真相|传闻|听说|揭秘|认出",signal):
+        gaps.append("获知对象或传播途径不明")
+    if any(x["validity"]=="变更待核" or x.get("ambiguity") for x in uncertain[:12]):
+        gaps.append("有未排除的反证")
+    if re.search("复活|重逢|重新启用|兑现|回收|遗物|代价|重返",signal) and not current:
+        gaps.append("缺少当前有效前提")
+    chain={}
+    recent=lambda x: (bool(x.get("lane")),x["n"],x.get("pos") or 0)
+    for title,options in (
+        ("当前限制",sorted(current,key=lambda x:(bool(risk(x)),recent(x)),reverse=True)),
+        ("最近反证",sorted((x for x in uncertain if x.get("conflict_with") or x.get("ambiguity")),
+                        key=recent,reverse=True)),
+        ("行动代价",[x for x in current if x.get("consequence") or x["domain"]=="债务"]),
+        ("尚缺前因",[x for x in current if x.get("requires") or x.get("condition")
+                   or (x["domain"]=="伏笔" and x["state"] not in CLOSED)]),
+        ("最初依据",sorted((x for x in focus if x.get("pos") and not x.get("pending")),
+                           key=lambda x:(bool(x["lane"]),x["n"])))):
+        if options:
+            chain[title]=evidence(options[0])
+    return dict(gaps=gaps,chain=chain)
+
+
+def report(db, book, cut, signal, lane="", upto=0, *, now=None, hybrid=True, items=None, timings=None):
+    start=perf_counter()
     if lane:
         row = db.execute("select cut from fm_lane where book=%s and id=%s", (book, lane)).fetchone()
         if not row:
@@ -597,18 +683,23 @@ def report(db, book, cut, signal, lane="", upto=0, *, now=None, hybrid=True, ite
     until = max(cut, upto)
     ranked = rank(items, signal, until)
     direct = [x for x in ranked if any(t in signal for t in x["names"] if t)]
+    plan=needs(direct,signal)
     words = list(dict.fromkeys(x["subject"] for x in direct))[:6]
     warnings = []
     sources = []
+    if timings is not None:
+        timings["state_ms"]=round((perf_counter()-start)*1000,3)
     if cut and signal.strip():
-        query = (" ".join(words) + " " + signal[:85] + " " + signal[-85:]).strip()[:360]
+        # Don't duplicate short questions. It changes the embedding and prevents exact matching.
+        core = signal if len(signal) <= 170 else signal[:85] + " " + signal[-85:]
+        query = " ".join([*(w for w in words if w not in core), core]).strip()[:360]
         indexed = hybrid and bool(
             db.execute(
                 "select 1 from fm_para p join fm_chapter c on p.chapter=c.id where book=%s and origin and n<=%s and embedding is not null limit 1",
                 (book, cut),
             ).fetchone()
         )
-        hits = pg.recall(db, book, query, 6, indexed, origin=True, end=cut, warnings=warnings)
+        hits = pg.recall(db, book, query, 6, indexed, origin=True, end=cut, warnings=warnings, timings=timings)
         sources = [
             dict(n=h["chapter"], pos=h["paragraph"], quote=h["text"][:240], channels=list(h["ranks"]))
             for h in hits
@@ -620,6 +711,15 @@ def report(db, book, cut, signal, lane="", upto=0, *, now=None, hybrid=True, ite
             ):
                 if not any(x["n"] == n and x["pos"] == pos for x in sources):
                     sources.append(dict(n=n, pos=pos, quote=t[:480], channels=["首次提及"]))
+        if plan["gaps"] and words:
+            # One bounded local second pass. No model request, no extension beyond cut.
+            detail = " ".join(words[:3])+" "+signal[-160:]
+            extra=pg.recall(db,book,detail,6,False,origin=True,end=cut,warnings=warnings,timings=timings)
+            known={(r["n"],r["pos"]) for r in sources}
+            novel=[dict(n=h["chapter"],pos=h["paragraph"],quote=h["text"][:240],channels=["补查"])
+                   for h in extra if (h["chapter"],h["paragraph"]) not in known][:2]
+            sources[2:2]=novel
+            plan["extra"]=len(novel)
     if lane and upto:
         import passages
         draft=passages.recall(db,lane,upto,signal,words)
@@ -650,12 +750,15 @@ def report(db, book, cut, signal, lane="", upto=0, *, now=None, hybrid=True, ite
             (book, chapters),
         ):
             reading.append([n, d.get("summary", "")[:165], d.get("stakes", "")[:90]])
+    if timings is not None:
+        timings["context_ms"]=round((perf_counter()-start)*1000,3)
     return dict(
         cut=cut,
         until=until,
         total=len(items),
         subjects=words,
-        strategy=__import__("craft").choose("auto",dict(subjects=words,risks=alerts,due=due,current=current[:40],until=until),signal),
+        **plan,
+        strategy=__import__("craft").choose("auto",dict(**plan,subjects=words,risks=alerts,due=due,current=current[:40],until=until),signal),
         current=list(map(evidence, current[:40])),
         history=[evidence(x) for x in ranked if x["validity"] not in ("当前", "待核")][:10],
         risks=alerts[:30],
@@ -668,7 +771,7 @@ def report(db, book, cut, signal, lane="", upto=0, *, now=None, hybrid=True, ite
 
 def private(x):
     return x["domain"] == "知情" and (
-        x.get("scope") not in ("已知", "公开") or x.get("confidence") in UNKNOWN
+        x.get("scope") not in ("已知", "公开","已纠正","核实","亲见") or x.get("confidence") in UNKNOWN
     )
 
 
@@ -682,6 +785,8 @@ def packet(rep, mode, role, pov="", items=()):
         for t in rep["risks"]
     ]
     out = {"硬性核对": guards}
+    if rep.get("gaps"):
+        out["不能写死的疑点"]=rep["gaps"]
     if mode == "excerpt":
         return out
     out["有效事实"] = [
@@ -689,50 +794,97 @@ def packet(rep, mode, role, pov="", items=()):
         for x in rep["current"]
         if not writing
         or x["domain"] != "知情"
-        or (not private(x) and (x.get("scope") == "公开" or x["subject"] == pov))
+        or disclosed(x,pov)
     ][: 35 if wide else 12]
-    out["核对原文"] = rep["sources"][: 8 if wide else 3]
+    if writing and pov:
+        out["仅为人物看法，不能写成事实"]=[
+            dict(人物=x["subject"],看法=x["belief"],状态=x["scope"],途径=x.get("via","未说明"))
+            for x in rep["current"] if x["domain"]=="知情" and perspective_of(x,pov)
+            and x.get("scope") in ("听说","误解","误信","存疑") and x.get("belief")
+            and x.get("audience")=="已揭露"][:6]
+    sources = rep["sources"][: 8 if wide else 3]
+    if (mode == "auto" and not wide and
+            all(isinstance(h,dict) and isinstance(h.get("quote"),str) for h in rep["sources"][:6])):
+        # Compact packets used to drop crucial short passages while leaving space unused.
+        used = sum(len(h.get("quote", "")) for h in sources)
+        for h in rep["sources"][3:6]:
+            if used + len(h.get("quote", "")) > 720:
+                break
+            sources.append(h)
+            used += len(h.get("quote", ""))
+    out["核对原文"] = sources
     if wide:
         out["关联精读"] = rep["reading"]
         if not writing:
+            out["依据链，仅供核对，不自动生效"]=rep.get("chain",{})
             out.update(历史不可沿用=rep["history"], 久未推进仅供检查=rep["due"])
-    return out
+    return redact(out,items,pov) if writing and items else out
+
+
+def perspective_of(x, pov):
+    return bool(pov) and pov in {x["subject"], x.get("identity"), x.get("character_id"), *x.get("names",[])}
+
+
+def disclosed(x,pov):
+    if x.get("validity","当前")!="当前" or x.get("pending") or x.get("audience") in ("保密","线索"):
+        return False
+    if x.get("confidence") in UNKNOWN:
+        return False
+    if x.get("scope")=="公开":
+        return True
+    if pov=="〔读者〕":
+        return x.get("audience")=="已揭露" and x.get("scope") not in ("误信","误解","猜测")
+    return perspective_of(x,pov) and x.get("scope") in ("已知","亲见","核实","已纠正")
+
+
+def viewpoint(items, pov):
+    seen=[]
+    for x in reversed(items):
+        if x["domain"]!="知情" or x["validity"] not in ("当前","待核"):
+            continue
+        if pov=="〔读者〕" and not disclosed(x,pov):
+            continue
+        if pov!="〔读者〕" and not (perspective_of(x,pov) or x.get("scope")=="公开"):
+            continue
+        visible=disclosed(x,pov)
+        seen.append(dict(id=x["id"],n=x["n"],subject=x["subject"],
+                         topic=(x.get("topic") or x.get("target")) if visible else "未公开事项",
+                         scope=x.get("scope") or "未标注",via=(x.get("via") or "未说明") if visible else "未公开",
+                         audience=x.get("audience") or "未标注",visible=visible,
+                         content=(x.get("target") or x["detail"]) if visible else None))
+    return seen
 
 
 def redact(data, items, pov):
-    hidden = [
-        x
-        for x in items
-        if x["domain"] == "知情"
-        and x["validity"] in ("当前", "待核")
-        and x.get("scope") != "公开"
-        and (private(x) or x["subject"] != pov)
-    ]
-    hidden = sorted(
-        {
-            s
-            for x in hidden
-            for s in (x.get("quote"), x.get("detail"), x.get("target"))
-            if s and len(s) >= 2
-        },
-        key=len,
-        reverse=True,
-    )
+    # A secret learned by A may still be unknown to B. B's record cannot veto A's access.
+    knowledge=[x for x in items if x["domain"]=="知情" and x["validity"]!="驳回"]
+    permitted={x["target"] for x in knowledge if x.get("target") and disclosed(x,pov)}
+    hidden=set()
+    for x in knowledge:
+        if disclosed(x,pov):
+            continue
+        for field in ("quote","detail","target"):
+            phrase=x.get(field)
+            if not phrase or len(phrase)<2 or phrase in permitted:
+                continue
+            hidden.add(phrase)
+            if field=="quote":
+                hidden.update(s.strip() for s in phrase.splitlines() if len(s.strip())>=4 and s.strip() not in permitted)
     if not hidden:
         return data
+    terms=sorted(hidden,key=lambda s:(-len(s),s))
 
     def walk(x):
         if isinstance(x, str):
-            for t in hidden:
+            for t in terms:
                 if t in x:
                     x = x.replace(t, "〔视角外信息〕")
             return x
         if isinstance(x, dict):
-            return {k: walk(v) for k, v in x.items()}
-        if isinstance(x, (list, tuple)):
+            return {k: walk(v) for k,v in x.items()}
+        if isinstance(x,(list,tuple)):
             return [walk(v) for v in x]
         return x
-
     return walk(data)
 
 
@@ -906,9 +1058,12 @@ def dashboard(db, book, q):
         cut = min(cut, q.end)
         limit = min(limit, q.end)
     items = project(
-        rows(db, book, cut, lane, limit),
+        rows(db, book, cut, lane, limit, preview=q.mode=="viewpoint"),
         (q.fact or {}).get("tick") if type((q.fact or {}).get("tick")) is int else None,
     )
+    if q.mode=="viewpoint":
+        view=viewpoint(items,q.query.strip())
+        return dict(items=view[q.offset:q.offset+q.limit],total=len(view),cut=cut,upto=limit)
     rep = report(db, book, cut, q.query, lane, limit, items=items, hybrid=q.hybrid)
     matches = [
         x
@@ -924,6 +1079,7 @@ def dashboard(db, book, q):
     return dict(
         total=len(matches),
         items=matches[q.offset : q.offset + q.limit],
+        anchors=citations.attach(db, book, matches[q.offset : q.offset + q.limit]),
         report=rep,
         conflicts=inspect(items, q.text) if q.text else [],
         audit=history,

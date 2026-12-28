@@ -85,7 +85,13 @@ class Local(unittest.TestCase):
                 ),
                 patch("model_router.httpx.post") as call,
             ):
-                with patch.object(Path, "stat", return_value=type("Stat", (), dict(st_mode=0o100600))()):
+                # Only emulate the test credential's POSIX mode on Windows.
+                real_stat = Path.stat
+                def credential_stat(file, *args, **kwargs):
+                    if file == path and os.name == "nt":
+                        return type("Stat", (), dict(st_mode=0o100600))()
+                    return real_stat(file, *args, **kwargs)
+                with patch.object(Path, "stat", credential_stat):
                     self.assertEqual(models.bridge_models(), ["desk"])
                     call.return_value.json.return_value = {
                         "output": [dict(content=[dict(type="output_text", text="ok")])]

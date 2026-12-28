@@ -47,6 +47,9 @@ class Fact(BaseModel):
     owner: str = Field(default="",max_length=80)
     location: str = Field(default="",max_length=120)
     scope: str = Field(default="",max_length=80)
+    topic: str = Field(default="",max_length=120)
+    audience: str = Field(default="",max_length=20)
+    belief: str = Field(default="",max_length=120)
     perspective: str = Field(default="",max_length=80)
     confidence: str = Field(default="",max_length=40)
     via: str = Field(default="",max_length=120)
@@ -163,6 +166,7 @@ def add_fact(items, fact):
                 "attribute",
                 "value",
                 "entity_type",
+                "topic","scope","via","audience","belief","perspective","tick",
                 "time",
                 "aliases",
                 "due",
@@ -202,7 +206,7 @@ def identities(rows):
     display = {}
     pinned = set()
     for item in rows:
-        if item.get('unresolved_identity') or item.get('rejected'):
+        if item.get('unresolved_identity') or item.get('rejected') or item.get('context_identity'):
             continue
         if item.get('locked') and item.get('identity') == item['subject']:
             pinned.add(normalize(item['subject']))
@@ -230,7 +234,7 @@ def identities(rows):
     # Follow explicit alias edges, but keep multi-owner names unresolved.
     linked = defaultdict(set)
     for item in rows:
-        if item.get('rejected') or item.get("unresolved_identity") or (item.get("kind") == "别名" and item.get("entity_type") != "人物"):
+        if item.get('rejected') or item.get('context_identity') or item.get("unresolved_identity") or (item.get("kind") == "别名" and item.get("entity_type") != "人物"):
             continue
         if item.get("kind") not in ("人物","别名","关系","状态","知情","物资"):continue
         aliases = [item["target"]] if item["kind"] == "别名" else item.get("aliases", [])
@@ -304,6 +308,8 @@ def build(rows, source_count, latest_n):
     for item in rows:
         kind = item["kind"]
         key = item["subject"]
+        if item.get("identity_excluded"):
+            continue
         if item.get("unresolved_identity"):
             flags.append(dict(reason="称谓存在歧义，请在人物与实体消歧中核实",fact=item))
             continue
@@ -319,7 +325,7 @@ def build(rows, source_count, latest_n):
                 flags.append(dict(reason="同名人物待消歧", fact=item))
                 continue
             p = person(who)
-            for alias in [key, *item.get("aliases", []), *([item["target"]] if kind == "别名" else [])]:
+            for alias in [key, *item.get("aliases", []), *([item["target"]] if kind == "别名" and not item.get("context_identity") else [])]:
                 if alias != who and alias not in p["aliases"]:
                     p["aliases"].append(alias)
             if kind == "关系":

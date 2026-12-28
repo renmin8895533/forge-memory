@@ -160,18 +160,20 @@ def enqueue(db, book, kind, params):
     return dict(job=id, total=total)
 
 
-def control(db, book, id, action, renew=False):
+def control(db, book, id, action, renew=False, *, expected_changed=""):
     db.execute("SELECT pg_advisory_xact_lock(hashtext(%s))", (book,))
-    row = db.execute("SELECT status FROM fm_job WHERE book=%s AND id=%s FOR UPDATE", (book, id)).fetchone()
+    row = db.execute("SELECT status,changed FROM fm_job WHERE book=%s AND id=%s FOR UPDATE", (book, id)).fetchone()
     if not row:
         raise LookupError("找不到任务")
     status = row[0]
+    if expected_changed and row[1].isoformat() != expected_changed:
+        raise ValueError("任务已经变化，请刷新并核对最新进度")
     if action == "pause" and status in ("queued", "running", "pausing"):
         new = "paused" if status == "queued" else "pausing"
     elif action == "resume" and status in ("failed", "paused"):
         if db.execute("select 1 from fm_job where id=%s and coalesce(params->>'gate','')<>''",(id,)).fetchone():
             raise ValueError("请在自动创作中先确认当前规划")
-        if db.execute("""select 1 from fm_job j join fm_step s on s.job=j.id and s.stage='ideas' where j.id=%s and j.params->>'flow'='choose' and not j.params ? 'choice'""",(id,)).fetchone():raise ValueError("请先在自动创作中选择一个方案")
+        if db.execute("""select 1 from fm_job j join fm_step s on s.job=j.id and s.stage='ideas' where j.id=%s and j.params->>'flow' in ('choose','rolling') and coalesce(j.params->'controls'->>'opening','')<>'delegate' and not j.params ? 'choice'""",(id,)).fetchone():raise ValueError("请先在自动创作中选择一个方案")
         if db.execute(
             """SELECT 1 FROM fm_job WHERE book=%s AND status IN ('queued','running','pausing')""", (book,)
         ).fetchone():
@@ -200,6 +202,8 @@ def control(db, book, id, action, renew=False):
         if linked and linked[0]:
             batch.checkpoint(db, book, linked[0], "halt", 1)
     if action=="cancel":
+        import meter
+        meter.clear(db,id)
         db.execute("""update fm_skill_version v set status='candidate' from fm_job j
           where j.id=%s and j.kind='create' and j.params->>'task'='exercise' and j.book=v.book
           and v.skill_id=j.params->>'skill_id' and v.version::text=j.params->>'version' and v.status='testing'""",(id,))
@@ -216,7 +220,9 @@ class Paused(Exception):
 def execute(db, job, stopping):
     id, book, kind, params, done, total = job
 
+    import meter
     stamp = roster.CHAPTER.set(params.get("chapter"))
+    receipt = meter.begin(id,params.get("task",kind))
 
     def progress(delta):
         row = db.execute(
@@ -284,6 +290,7 @@ def execute(db, job, stopping):
                 atelier.execute(db, book, id, params, progress)
             elif kind in ("serial", "audition", "reconcile"):
                 hosted.execute(db, id, book, kind, params, progress)
+        meter.clear(db,id)
         db.execute("UPDATE fm_job SET status='complete',done=total,changed=now() WHERE id=%s", (id,))
         if kind=="create" and params.get("task")=="auto" and params.get("evolve","off")!="off":
             import evolution
@@ -293,6 +300,10 @@ def execute(db, job, stopping):
         db.execute("UPDATE fm_job SET status='paused',changed=now() WHERE id=%s", (id,))
     except Exception as exc:
         db.rollback()
+        # Application-level validation rejected the response. Do not replay a
+        # malformed result forever. Durable stage checkpoints remain intact.
+        if isinstance(exc,ValueError) and not isinstance(exc,(model_router.ModelError,meter.Unresolved)):
+            meter.clear(db,id)
         reason = str(exc)[:320] if isinstance(exc, (ValueError, LookupError)) else type(exc).__name__
         db.execute(
             """UPDATE fm_job SET status=CASE WHEN status='pausing' THEN 'paused' ELSE 'failed' END,
@@ -301,6 +312,7 @@ def execute(db, job, stopping):
         )
     db.commit()
     roster.CHAPTER.reset(stamp)
+    meter.CURRENT.reset(receipt)
     vault.notify(kind, db.execute("select status from fm_job where id=%s", (id,)).fetchone()[0])
     db.commit()
 

@@ -718,6 +718,7 @@ async function overview() {
     fmt(s.characters) +
     ' 字符</p>' +
     wrap(jump('auto', '自动创作', 'primary', 'pen') + (s.source||s.latest ? btn('原文阅读',()=>directory(!!s.source),'','book'):'') + jump('canon', '全书动态记忆', 'bare', 'nodes')) +
+    space.focusBar(s.focus)+
     '</div></section>'
   const tiles = [
     ['已提取记忆', s.extract_ready??s.extracted, '章', 'scroll', 'timeline'],
@@ -858,7 +859,7 @@ function jobsHtml(jobs) {
       async () => {
         if(action==='resume'&&['extract','refine'].includes(j.kind))return resumeAnalysis(j)
         const send = async () => {
-          await ask(action, { job: j.id, ...(action === 'resume' ? { confirm: true, renew } : {}) })
+          await ask(action, { job: j.id, expected_changed: j.changed, ...(action === 'resume' ? { confirm: true, renew } : {}) })
           await refresh('已' + label)
         }
         if (action === 'resume' && !['index', 'import', 'outline', 'lens'].includes(j.kind))
@@ -943,7 +944,7 @@ function modelOptions(){
 function resumeAnalysis(j){
  modal('恢复'+taskName(j),stack(modelControls(j.params||{},j.kind==='refine')+note('跳过已完成的章节，优先复用已保存的结果，未完成部分按模型计费。')+btn('继续处理',async()=>{
   const fact=modelOptions()
-  await ask('resume',{job:j.id,confirm:true,fact})
+  await ask('resume',{job:j.id,expected_changed:j.changed,confirm:true,fact})
   dialog.close();await refresh('任务已恢复')
  },'primary')))
 }
@@ -1138,7 +1139,17 @@ async function reader(r) {
   const immersive=dialog.open&&dialog.classList.contains('immersive')
   const c = await ask('chapter', { origin: r.origin, chapter: r.chapter }),
     max = c.origin ? status.source : status.latest
-  const find = r.quote || r.match
+  const anchor = c.anchors?.find(a => r.anchorId ? a.id === r.anchorId : r.quote && a.quote === r.quote)
+  const stale = !!r.anchorId && (!anchor || anchor.quote !== r.quote || (r.revision != null && c.revision !== r.revision))
+  const spans = new Map((!stale && anchor?.status === 'unique' ? anchor.spans : []).map(s => [s.pos, s]))
+  const find = stale || anchor ? null : r.quote || r.match
+  function highlight(p) {
+    const spot = spans.get(p.pos)
+    if (!spot) return mark(p.text, find)
+    const points = Array.from(p.text)
+    return e(points.slice(0,spot.start).join('')) + '<mark>' +
+      e(points.slice(spot.start,spot.end).join('')) + '</mark>' + e(points.slice(spot.end).join(''))
+  }
   const buttons = wrap(
     (c.chapter > 1 ? btn('上一章', () => reader({ ...c, chapter: c.chapter - 1 }), 'small', 'left') : '') +
       (c.chapter < max
@@ -1194,14 +1205,17 @@ async function reader(r) {
           )
         : '') +
       '</details>' +
+      (stale ? hint('原文版本或引文定位已变化，请返回刷新后重查。') :
+        anchor?.status === 'multiple' ? hint('有多处相同原文，未自动选择。') :
+        spans.size ? hint('逐字核对 · ' + spans.size + ' 段 · 仅定位原文，事实状态不变') : '') +
       '<article class="reader">' +
       c.paragraphs
         .map(
           (p) =>
             '<p class="' +
-            (r.paragraph === p.pos || (r.quote && p.text.includes(r.quote)) ? 'found' : '') +
+            (spans.has(p.pos) || (!stale && (r.paragraph === p.pos || (!anchor && r.quote && p.text.includes(r.quote)))) ? 'found' : '') +
             '">' +
-            mark(p.text, find) +
+            highlight(p) +
             btn('批注', () => space.annotate(c, p.pos), 'bare small annotate') +
             '</p>',
         )
@@ -1313,6 +1327,7 @@ function fact(r, editable = true) {
       wrap(ref(r) + (editable ? btn('校订', () => edit(r), 'bare small', 'pen') : '')),
     ) +
       (r.time ? hint(r.time) : '') +
+      (r.context_identity ? hint('本处确认 · ' + r.context_identity + '，其他章节同名需另核') : '') +
       '<p>' +
       e(r.detail) +
       '</p>' +

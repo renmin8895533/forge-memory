@@ -5,6 +5,7 @@ import unittest
 from unittest.mock import patch
 
 import archive_pg as pg
+import autowrite
 import canon
 import novel
 import passages
@@ -79,6 +80,38 @@ class Planning(unittest.TestCase):
     post = test_auto.Flow.post
     step = test_auto.Flow.step
     answer = test_auto.Flow.answer
+
+    def test_opening_and_guarded_delegation(self):
+        parent = self.book
+        for opening in ("pick","delegate"):
+            self.book = parent
+            data = self.post("create_task",kind="auto",mode="new",query="渡口",
+                             fact=dict(words=4600,flow="rolling",evolve="off",
+                                       controls=dict(opening=opening,review="key")))
+            self.book = data["book"]
+            job = data["job"]
+            seen=[]
+            def planner(role,task):
+                if autowrite.INSTRUCTIONS["ideas"] in task.system:
+                    return json.dumps(dict(options=[dict(title=t,text=t) for t in
+                        ("到山里修桥","在城中卖药","坐船寻找失散的亲属")],recommend=3,why="代价明确"))
+                for phase, text in rolling.PROMPTS.items():
+                    if text in task.system:
+                        payload=json.loads(task.prompt)
+                        if phase=="master":
+                            seen.append(payload["已选创作方向"]["title"])
+                        return json.dumps(sample(phase,payload.get("请求数量")),ensure_ascii=False)
+                return self.answer(role,task)
+            with patch("model_router.endpoint",side_effect=planner):
+                self.step()
+                if opening=="pick":
+                    self.assertFalse(seen)
+                    self.post("resume",job=job,status=422)
+                    self.post("create_task",kind="pick",job=job,index=1)
+                    self.step()
+            self.assertEqual(seen,["在城中卖药" if opening=="pick" else "坐船寻找失散的亲属"])
+            state=self.post("canvas",kind="rolling",job=job)["state"]
+            self.assertEqual((state["phase"],state["waiting"]),("assess",True))
 
     def test_author_path(self):
         result = self.post(

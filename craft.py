@@ -58,13 +58,13 @@ def scene(signal):
 def choose(mode, rep, signal=""):
     if mode != "auto":
         return dict(mode=mode, why=["手动指定"])
-    why = []
+    why = list(rep.get("gaps",[]))
     if rep.get("conflicts"):
         why.append("发现冲突")
     if len(set(rep.get("subjects", []))) >= 4:
         why.append("多人物或多实体交汇")
     if re.search(
-        "身份揭|身世|夺舍|同名|真相|终局|伏笔回收|收官|时空|复活|反转|时间线|改名|重逢|旧案",
+        "身份揭|身世|夺舍|同名|真相|终局|伏笔回收|收官|时空|复活|反转|时间线|改名|重逢|旧案|称号传承|真名|冒名|死讯|误传|前后矛盾|按.{0,6}时间|何时得知|已废弃",
         signal,
     ):
         why.append("重要揭露或时间变化")

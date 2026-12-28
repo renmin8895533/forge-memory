@@ -111,15 +111,20 @@ def ops(db, book, offset=0):
     ]
     page_size=10
     rows=db.execute("""SELECT book,chapter,model,count(*),count(*) filter(where outcome='failed'),
-        sum(input_tokens+output_tokens),count(*) filter(where amount is null),sum(amount),
-        sum(cache_hits),sum(input_tokens) filter(where cache_hits is not null),count(*) over()
-        FROM fm_calls GROUP BY book,chapter,model ORDER BY max(started) desc,max(id) desc limit %s offset %s""",
+        sum(coalesce(input_tokens,0)+coalesce(output_tokens,0)),count(*) filter(where amount is null),sum(amount),
+        sum(cache_hits) filter(where input_tokens>0),sum(input_tokens) filter(where cache_hits is not null),
+        role, (started at time zone 'Asia/Shanghai')::date::text as day, t.version, count(cache_hits),sum(t.paid),
+        count(*) filter(where settlement='subscription'),count(*) filter(where input_tokens is null),
+        count(*) filter(where (outcome='unknown' or outcome='started' and started<now()-interval '1 hour') and not coalesce(t.retry_ok,false)),count(*) over()
+        FROM fm_calls c left join fm_call_trace t using(id)
+        GROUP BY book,chapter,model,role,day,t.version ORDER BY max(started) desc,max(id) desc limit %s offset %s""",
         (page_size, offset)).fetchall()
     if offset and not rows:
         return ops(db,book)
-    costs=[dict(book=b,n=n,model=m,count=c,errors=f,tokens=t or 0,unknown=u,amount=float(a or 0),
-                cache_hits=hits,cache_input=inputs)
-           for b,n,m,c,f,t,u,a,hits,inputs,_ in rows]
+    costs=[dict(book=b,n=n,model=m,count=c,errors=f,tokens=t or 0,unknown=u,amount=float(a) if a is not None else None,
+                role=role,day=day,version=ver,reported=reported,paid=paid,subscription=sub,no_input=absent,
+                unsettled=unsettled,cache_hits=hits,cache_input=inputs)
+           for b,n,m,c,f,t,u,a,hits,inputs,role,day,ver,reported,paid,sub,absent,unsettled,_ in rows]
     daily = db.execute(
         """select coalesce(sum(length(data->>'text')),0) from
           (select distinct on(lane,n) data from fm_leaf l join fm_lane b on l.lane=b.id where b.book=%s
@@ -146,6 +151,29 @@ def ops(db, book, offset=0):
     )
 
 
+def focus(db,book):
+    jobs=[]
+    for jid,status,done,total,start,step,gate,key,chapter,error,choice in db.execute("""
+        select j.id,j.status,j.done,j.total,(j.params->>'n')::int,s.data->>'phase',j.params->>'gate',l.id,
+            (select max(n) from fm_leaf where lane=l.id),j.error,
+            (j.params->>'flow' in ('choose','rolling') and coalesce(j.params->'controls'->>'opening','')<>'delegate' and not j.params ? 'choice' and
+             exists(select 1 from fm_step where job=j.id and n=0 and stage='ideas'))
+        from fm_job j join fm_lane l on l.book=j.book and l.id=j.params->>'key'
+        left join fm_step s on s.job=j.id and s.stage='state'
+        where j.book=%s and j.params->>'task'='auto' and j.status<>'cancelled'
+        order by (j.status in ('queued','running','pausing')) desc,
+                 (j.status <> 'complete') desc, j.changed desc limit 12""",(book,)):
+        waiting=bool(gate or choice)
+        decision=status=="failed" or (status=="paused" and waiting)
+        impact=("等待选择创作方向，已生成章节保留" if choice else
+                "确认当前规划后才会继续写作" if gate else
+                "本次写作已停止，先查看失败原因" if status=="failed" else "")
+        jobs.append(dict(id=jid,status=status,done=done,total=total,key=key,last=chapter,start=start,
+            phase=step or "",needs_action=decision,resumable=status=="paused" and not waiting,
+            impact=impact if decision else "",reason=error if decision else ""))
+    return dict(jobs=jobs,decisions=sum(j["needs_action"] for j in jobs))
+
+
 def dispatch(db, book, q):
     k = q.kind
     if k=="directory" and q.action=="canvas":
@@ -169,6 +197,21 @@ def dispatch(db, book, q):
         if q.action=="canvas":return rolling.view(db,book,q if q.job else q.model_copy(update={'job':q.key}))
         if q.action=="create_task":return rolling.action(db,book,q)
         raise ValueError("请在规划工作台操作")
+    if k=="viewpoint" and q.action=="canvas":
+        import canon
+        return canon.dashboard(db,book,q.model_copy(update={"mode":"viewpoint"}))
+    if k=="focus" and q.action=="canvas":return focus(db,book)
+    if k=="direction" and q.action in ("canvas","notebook"):
+        import narrative
+        return narrative.direction(db,book,q)
+    if k=="receipts":
+        import meter
+        if q.action=="canvas":return meter.receipts(db,book,q.offset,q.limit)
+        if q.action=="notebook":return meter.settle(db,book,q.fact or {})
+    if k=="anchors":
+        import citations
+        if q.action=="notebook": return citations.control(db,book,q.fact or {})
+        if q.action=="canvas": return dict(**citations.policy(db,book),preview=citations.scan(db,book))
     if k=="canon":
         import canon
         if q.action=="canvas":return canon.dashboard(db,book,q)

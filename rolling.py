@@ -46,7 +46,7 @@ PROMPTS = {
     + "，逐项阐明读者体验、动机代价、谜团知情与揭露顺序、伏笔兑现和结局约束。",
     "frame": "依据已确认总纲拆分本次篇幅。返回 volumes 数组，每项字段 "
     + "/".join(VOLUME)
-    + "。name 是卷名，arc 是目标。另含 chapters 正整数预计章数、words 预计字数。当前与下卷给章数，远卷可填0，远期只定方向和依赖，终局保留结局约束。每卷每字段不超60字。",
+    + "。name 是卷名，arc 是目标。另含 chapters 正整数预计章数、words 预计字数。每卷另给 needs 和 yields 字符串数组，分别列成立前提与卷末新约束。同一依赖使用一致短名。当前与下卷给章数，远卷可填0，远期只定方向和依赖，终局保留结局约束。每卷每字段不超60字。",
     "detail": "只深化指定当前卷。按已选方案精修，返回 卷大纲、人物弧线、伏笔计划、卷末转折、完成条件、风险、stages 数组（每项含"
     + "/".join(ARC)
     + "）、checks 对象（键为"
@@ -71,6 +71,11 @@ def controls(raw):
     if not isinstance(raw, dict):
         raise ValueError("请核对创作参数")
     result = {k: novel.clean(raw.get(k, ""), 180, True) for k in CONTROLS}
+    # Requests from older agents retain their original checkpoints.
+    result["opening"]=raw.get("opening","direct")
+    result["review"]=raw.get("review","detailed")
+    if result["opening"] not in ("direct","pick","delegate") or result["review"] not in ("key","detailed"):
+        raise ValueError("请选择开篇和审阅方式")
     result["horizon"] = raw.get("horizon", 3)
     if type(result["horizon"]) is not int or not 1 <= result["horizon"] <= 12:
         raise ValueError("规划范围为1至12卷")
@@ -127,6 +132,10 @@ def validate(phase, raw, count=None):
         vs = []
         for i, v in enumerate(listing(raw, "volumes")):
             row = fields(v, ["name", "arc"])
+            from narrative import labels
+            for dependency in ("needs","yields"):
+                if dependency in v:
+                    row[dependency]=labels(v[dependency])
             for k in VOLUME[2:]:
                 row[k] = text(v.get(k) or "待定", 500)
             for k, cap in (("chapters", 20000), ("words", 10000000)):
@@ -253,7 +262,7 @@ def record(db, job, s, action, reason, done):
         phase=s["phase"],
         volume=s["vol"] + 1,
         at=datetime.now(timezone.utc).isoformat(),
-        by="规划模型" if action in ("生成草案", "修订候选") else "作者",
+        by="规划模型" if action in ("生成草案", "修订候选","预授权确认") else "作者",
         done=done,
         proposal=s.get("proposal"),
         affected=impact(s, done),
@@ -427,6 +436,11 @@ class Runner:
         )
         sections = dict(
             创作方向=self.p["goal"],
+            已选创作方向=self.p.get("selectedIdea"),
+            已确认的未来方向=[x for x in self.p.get("amendments",[])
+                            if s["vol"]+(2 if phase=="options" else 1) in x["volumes"]
+                            or (phase=="sync" and any(v>s["vol"]+1 for v in x["volumes"]))],
+            转折约束="细纲中给出选中行动的动因、付出、失去的选项和对手回应。未写出的行动不算事实。",
             本次字数=self.p["remaining"],
             全本字数=self.p["words"],
             写作控制=self.controls,
@@ -491,7 +505,8 @@ class Runner:
         if self.epoch() != self.p["epoch"]:
             raise ValueError("设定变化，请恢复后重新校验")
         self.db.commit()
-        result = models.chat("PLAN", craft.ROLLING+craft.IDENTITY+POLICY+craft.STAGE[phase]+PROMPTS[phase], packet)
+        from meter import at_step
+        result = at_step(phase,models.chat,"PLAN", craft.ROLLING+craft.IDENTITY+POLICY+craft.STAGE[phase]+PROMPTS[phase], packet)
         if self.epoch() != self.p["epoch"]:
             raise ValueError("新设定已生效，旧规划不会覆盖，请恢复")
         return validate(phase, result, count)
@@ -540,10 +555,11 @@ class Runner:
             s.pop("partial")
             s["flags"] = constraints(self.rows, [d["卷大纲"], d["chapters"]])
             if (
-                self.controls["skipDetail"]
+                (self.controls["skipDetail"] or self.controls.get("review")=="key")
                 and not s["flags"]
                 and not d["blocked"]
-                and not s.get("selection")
+                and (not s.get("selection") or self.controls.get("review")=="key")
+                and not s.get("note") and self.done == s["first"]
             ):
                 accept_detail(
                     self.db,
@@ -552,7 +568,7 @@ class Runner:
                     self.p,
                     d,
                     self.done,
-                    "已授权自动确认无阻断的首卷规划",
+                    "已授权自动确认无阻断的卷规划",
                 )
                 self.store("当前卷已确认")
                 if s["phase"] == "sync":
@@ -592,6 +608,34 @@ class Runner:
                     if s["vol"] + 1 < x["卷序"] <= len(a["frame"]["volumes"])
                 ]
             s["draft"] = d
+            if (phase=="sync" and self.controls.get("review")=="key" and
+                    not d["重大变更"] and not d["changes"] and not s.get("note")
+                    and not s.get("editedDetail")):
+                a["sync"]=d
+                record(self.db,self.job,s,"预授权确认","未来卷无调整，也无重大变更",self.done)
+                advance(s,"writing")
+                self.store("已核对未来方向")
+                return
+            # Only the first, unedited proposals may pass these gates automatically.
+            if (self.controls.get("review")=="key" and phase in ("master","frame")
+                    and not self.done and phase not in a and not s.get("note")
+                    and not s.get("returnGate")):
+                s["flags"]=constraints(self.rows,[d.get("sections",d.get("volumes"))])
+                if not s["flags"]:
+                    if phase=="master":
+                        a["master"]=d
+                        self.db.execute("update fm_lane set name=%s where id=%s",
+                            (d["title"][:46]+" · "+self.p["key"][:8],self.p["key"]))
+                    elif all(v["chapters"]>0 for v in d["volumes"]):
+                        count=sum(v["chapters"] for v in d["volumes"])
+                        if 500<=self.p["remaining"]/count<=5500:
+                            a["frame"]=d
+                            self.p["count"]=count
+                    if phase in a:
+                        record(self.db,self.job,s,"预授权确认","关键节点审阅，初稿未发现设定冲突",self.done)
+                        advance(s,"frame" if phase=="master" else "detail")
+                        self.store("已采用初稿，准备"+LABELS[s["phase"]])
+                        return self.generate()
         s["waiting"] = True
         record(self.db, self.job, s, "生成草案", s["note"] or LABELS[phase], self.done)
         self.store("待确认 · " + LABELS[phase])

@@ -3,6 +3,9 @@
 !speed.py
 !provider_store.py
 !autowrite.py
+!narrative.py
+!citations.py
+!meter.py
 !rolling.py
 !craft.py
 !entity.py

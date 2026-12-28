@@ -89,7 +89,7 @@ def forge_read(
     key: str = "",
     kind: str = "",
 ) -> dict:
-    """读取 N100。canvas 的 kind 可用 study（场景检索）、canon（全书动态记忆与风险，key 可选手稿标识）、auto、rolling（key 为任务 ID，只读分卷规划）、marks、skills、directory（原文目录）、entity（实体与消歧，可指定手稿 key）、evolution（写作诊断与版本）。books 列书，library 查进度，map 分组，reading 查章名和证据，recall 混合检索，chapter 读原文。原著编号包含卷首，先用 reading 核实 n。续作独立从 1 开始。"""
+    """读取 N100。canvas 的 kind 可用 study（场景检索）、canon（全书记忆，anchor 含跨段位置，key 可选手稿）、anchors（旧引文定位预览）、focus（创作进度与待决定事项）、direction（key 为暂停任务 ID，query 为意向，预览变更影响）、viewpoint（按 end 查看 query 人物所知，读者用〔读者〕）、auto、rolling（key 为任务 ID，只读分卷规划）、marks、skills、directory（原文目录）、entity（实体与消歧，可指定手稿 key）、evolution（写作诊断与版本）。books 列书，library 查进度，map 分组，reading 查章名和证据，recall 混合检索，chapter 读原文。原著编号包含卷首，先用 reading 核实 n。续作独立从 1 开始。"""
     return request(
         action,
         book,
@@ -103,6 +103,17 @@ def forge_read(
         key=key,
         kind=kind,
     )
+
+
+@mcp.tool()
+def forge_job(book: str, job: str, action: Literal["pause", "resume"],
+              expected_changed: str, confirm_resume: bool = False) -> dict:
+    """先用 forge_read 的 jobs 读取指定作品的任务 id 和 changed 原值。仅在用户要求时暂停或继续，保留已存稿。恢复可能发送书稿并计费，取得明确同意后才可传 confirm_resume=True。状态变化请重读，禁止自行重发未结请求。"""
+    if action not in ("pause", "resume") or not job or not expected_changed:
+        raise ValueError("请先读取任务并指定有效的操作和版本")
+    if action == "resume" and not confirm_resume:
+        raise ValueError("恢复任务需要作者同意可能发生的模型调用和费用")
+    return request(action, book, job=job, expected_changed=expected_changed, confirm_resume=confirm_resume)
 
 
 @mcp.tool()
