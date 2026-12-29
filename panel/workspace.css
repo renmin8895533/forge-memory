@@ -502,6 +502,20 @@ dialog.immersive {
 .roll-help [role=tooltip] {display:none;background:#173d36;color:#fff;border-radius:10px;padding:.7rem .85rem;line-height:1.65;font-size:.86rem;box-shadow:0 6px 24px #0002;overflow-wrap:anywhere}
 .roll-help:is(:focus-within,:hover)>[role=tooltip]{display:block;margin-top:.45rem}
 .recent-field {flex:1; min-width:min(120px,100%)}
+@media (max-width: 720px) {
+  .formline:has(input[name="term"]) {
+    display:grid;
+    grid-template-columns:repeat(2,minmax(0,1fr));
+    gap:12px;
+  }
+  .formline:has(input[name="term"]) > :is(label,.recent-field) {
+    grid-column:1 / -1;
+    min-width:0;
+    width:100%;
+  }
+  .formline:has(input[name="term"]) :is(label,input,select,button) {min-width:0}
+  .formline:has(input[name="term"]) > button {width:100%}
+}
 .recent-items {
   position:fixed; inset:auto; z-index:1000; margin:0; padding:0 6px 6px;
   background:var(--paper); color:var(--ink); border:1px solid var(--line);
