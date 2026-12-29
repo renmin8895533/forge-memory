@@ -123,7 +123,9 @@ export function workspace(ui) {
     const names = Object.keys(c)
     const labelFor = (k) => [c[k]?.display, c[k]?.label || k].filter(Boolean).join(' · ')
     const options = (keys) => keys.map((k) => [k, labelFor(k)])
+    const google = k => d.antigravity?.includes(k)
     const route = (k) =>
+      google(k) ? (d.agy_online?.includes(k) ? '电脑端在线' : '等待电脑端连接') :
       d.official?.includes(k) ? (d.official_online?'N100 · 官方 OAuth':'N100 · CLI 离线') : d.server.includes(k)
         ? 'N100 直连'
         : d.bridge.includes(k)
@@ -136,7 +138,8 @@ export function workspace(ui) {
       if (!model) throw Error('请先选择模型')
       confirmBox(
         '测试连接',
-        '使用已保存的参数测试 ' + labelFor(model) + '，会产生一次模型请求，不发送书稿。',
+        (google(model) ? '通过电脑上的 Antigravity 官方客户端测试，消耗 Google 账号额度。' : '') +
+          '使用已保存的参数测试 ' + labelFor(model) + '，会产生一次模型请求，不发送书稿。',
         async () => {
           const result = await ask('probe', { role, model, confirm: true })
           toast('连接正常 · ' + result.elapsed_ms + ' ms')
@@ -151,10 +154,11 @@ export function workspace(ui) {
       names.forEach((k, i) => {
         profiles[k] = {}
         for (const p of ['effort', 'context', 'output', 'temperature', 'input_price', 'output_price','cache_price']) {
+          if (google(k) && ['output','temperature'].includes(p)) continue
           const val = get(p + i)
           if (val !== '') profiles[k][p] = p === 'effort' ? val : Number(val)
         }
-        const other = get('fallback' + i)
+        const other = google(k) ? '' : get('fallback' + i)
         if (other) fallback[k] = other
       })
       await ask('configure', {
@@ -197,23 +201,23 @@ export function workspace(ui) {
                   p.context,
                   'type="number" min="1024" placeholder="' + (v.context || '自动') + '"',
                 ) +
-                field(
+                (google(k) ? hint('输出长度与温度由官方客户端决定') : field(
                   '输出上限',
                   'output' + i,
                   p.output,
                   'type="number" min="128" placeholder="' + (v.output || '自动') + '"',
-                ),
+                )),
             ) +
             tri(
-              field('温度 0–2', 'temperature' + i, p.temperature, price + ' max="2"') +
+              (google(k) ? '' : field('温度 0–2', 'temperature' + i, p.temperature, price + ' max="2"')) +
                 field('输入单价 / 百万词元', 'input_price' + i, p.input_price, price) +
                 field('输出单价 / 百万词元', 'output_price' + i, p.output_price, price) +
                 field('缓存命中单价 / 百万词元（可选）','cache_price'+i,p.cache_price,price),
             ) +
-            select(
+            google(k) ? hint('离线时保留任务进度，不转发至其他提供商') : select(
               '临时故障时切换至',
               'fallback' + i,
-              [['', '不切换'], ...options(names.filter((x) => x !== k))],
+              [['', '不切换'], ...options(names.filter((x) => x !== k && !google(x)))],
               s.fallback?.[k],
             ),
         ),
@@ -232,6 +236,8 @@ export function workspace(ui) {
         hint(
           '官方 OAuth 通道在 N100 上使用已登录的 Codex CLI，支持思考强度和本地上下文限制。CLI 自行控制温度、输出长度。其他通道参数依接口能力生效。',
         ) +
+          (d.antigravity?.length ? row(split('<b>Google Antigravity</b>',chip(d.agy_online?.length ? '电脑端在线' : '电脑端离线')) +
+            hint('选择带 Antigravity 标记的模型后，任务经电脑上的官方客户端提交给 Google，使用当前账号额度。连接器不启用额外积分。电脑需保持在线。官方客户端会附加会话上下文，短任务也可能消耗较多输入词元。切换思考强度时请选择对应型号。')) : '') +
           many(
             Object.entries(providers),
             ([name, keys]) =>

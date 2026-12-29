@@ -97,6 +97,8 @@ def restore(manifest, projects, dsn):
                         )
             tables -= ready
         pg.fill_sizes(db)
+        import usage_rollup
+        usage_rollup.rebuild(db)
         db.execute("UPDATE fm_job SET status='paused' WHERE status IN ('queued','pausing','running')")
         db.execute("DELETE FROM fm_system WHERE name IN ('backup','attempt')")
         root = Path(tmp) / "projects"

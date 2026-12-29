@@ -27,6 +27,7 @@ UNCERTAIN = "(c.outcome='unknown' or (c.outcome='started' and c.started<now()-in
 
 
 def init(db):
+    import usage_rollup
     db.execute("""create table if not exists fm_call_trace(
         id bigint primary key references fm_calls on delete cascade, job text not null default '',
         purpose text not null default '', signature text not null default '', attempt int default 1,
@@ -36,6 +37,7 @@ def init(db):
         create table if not exists fm_pending_answer(id bigint primary key references fm_calls on delete cascade,
           answer jsonb not null);
     """)
+    usage_rollup.init(db)
 
 
 def begin(job, kind):

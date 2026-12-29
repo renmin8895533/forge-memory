@@ -192,7 +192,7 @@ def issue(job, kind, group):
         issue(job, kind, [u])
 
 
-def units(db, book, job, kind, scope):
+def units(db, book, job, kind, scope, *, window=None):
     out = []
     for cid, n, origin in scope:
         if kind == "refine":
@@ -201,7 +201,7 @@ def units(db, book, job, kind, scope):
             body = db.execute(
                 "select body from fm_chapter where id=%s", (cid,)
             ).fetchone()[0]
-            before = story._snapshot(db, book, origin, n)
+            before = (window or story.ExtractionWindow(book)).before(db, origin, n)
             pending = [
                 t["setup"]["subject"] for t in before["threads"] if not t["resolution"]
             ]
@@ -257,10 +257,14 @@ def commit(db, book, job, kind, items):
             db.execute("""insert into fm_close_read(chapter,data) values(%s,%s)
                on conflict(chapter) do update set data=excluded.data,created=now()""",(cid,Jsonb(dict(data["data"],model=data["model"]))))
     else:
-        before = story._snapshot(db, book, origin, n)
-        pending = [
-            t["setup"]["subject"] for t in before["threads"] if not t["resolution"]
-        ]
+        # Earlier members of this batch may have introduced or closed a thread.
+        # Recheck only the ordered thread ledger, never rebuild the whole graph.
+        if origin:
+            import canon
+            canon.sync(db, book, n - 1)
+        needs_threads = any(isinstance(raw, dict) and raw.get("kind") in ("发展","回收")
+                            for result in results for raw in result["data"]["facts"])
+        pending = story.pending_threads(db, book, origin, n) if needs_threads else []
         accepted = []
         for item, data in zip(items, results):
             values = data["data"]["facts"]
@@ -323,11 +327,12 @@ def run(db, book, job, kind, params, progress):
         raise ValueError("本书有另一个任务正在提取")
     try:
         scope = todo(db,book,kind,params,job)
+        window = story.ExtractionWindow(book) if kind == "extract" else None
         count = 0
         with ThreadPoolExecutor(max_workers=width) as pool:
             for i in range(0, len(scope), width * pack):
                 progress(count)
-                todo_items = units(db, book, job, kind, scope[i : i + width * pack])
+                todo_items = units(db, book, job, kind, scope[i : i + width * pack], window=window)
                 db.commit()
                 groups = list(packs(todo_items, pack))
                 for j in range(0, len(groups), width):

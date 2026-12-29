@@ -235,7 +235,48 @@ def reviewed_addresses(review, a, b):
             yield dict(n=n, pos=pos, end_pos=pos+1, lane="", quote=q, cue=cue)
 
 
-def evaluate(book, rows, passages, manual=(), corroborate=None, *, addressed=None):
+class PassageMatches:
+    """Reuse only literal matches in a single extraction. Never reuse a decision."""
+
+    def __init__(self):
+        self.names = {}
+        self.hits = {}
+
+    def read(self, passages, bytype):
+        names = {t: frozenset(s for s in values if len(s) >= 2) for t, values in bytype.items()}
+        names = {t: values for t, values in names.items() if values}
+        old, old_names = self.hits, self.names
+        delta = set()
+        for t in names.keys() | old_names.keys():
+            delta.update(names.get(t, set()) ^ old_names.get(t, set()))
+        if len(delta) > 32:
+            old = {}
+        patterns = {
+            t: _pattern("|".join(map(re.escape, sorted(values, key=lambda n: (-len(n), n)))))
+            for t, values in names.items()
+        }
+        hits = {}
+        for n, pos, body, lane in passages:
+            found = hits.get(body)
+            if found is None and body in old and not any(word in body for word in delta):
+                found = old[body]
+            if found is None:
+                found = {}
+                if DIRECT.search(body) or SPECIAL.search(body) or "同一人" in body or "不是" in body:
+                    for t, pattern in patterns.items():
+                        matches = list(dict.fromkeys(pattern.findall(body)))[:12]
+                        if len(matches) >= 2:
+                            found[t] = matches
+            if len(hits) < 24000 and len(body) <= 1200:
+                hits[body] = found
+            if found:
+                for t in names:
+                    if t in found:
+                        yield n, pos, body, lane, t, found[t]
+        self.names, self.hits = names, hits
+
+
+def evaluate(book, rows, passages, manual=(), corroborate=None, *, addressed=None, scan=None):
     """Resolve all disputed names together. Author vetoes apply transitively."""
     addressed = addressed or {}
     proposals = defaultdict(list)
@@ -340,62 +381,37 @@ def evaluate(book, rows, passages, manual=(), corroborate=None, *, addressed=Non
         bytype[t].add(name)
     for t, a, b in proposals:
         bytype[t].update((a, b))
-    rx = {
-        t: _pattern(
-            "|".join(
-                map(
-                    re.escape,
-                    sorted(
-                        [n for n in names if len(n) >= 2], key=lambda n: (-len(n), n)
-                    ),
-                )
-            )
-        )
-        for t, names in bytype.items()
-        if any(len(n) >= 2 for n in names)
-    }
-    for n, pos, body, lane in passages:
-        if not (
-            DIRECT.search(body)
-            or SPECIAL.search(body)
-            or "同一人" in body
-            or "不是" in body
-        ):
-            continue
-        for t, pat in rx.items():
-            found = list(dict.fromkeys(pat.findall(body)))[:12]
-            if len(found) < 2:
+    for n, pos, body, lane, t, found in (scan or PassageMatches()).read(passages, bytype):
+        for a, b in combinations(found, 2):
+            if a in b or b in a:
                 continue
-            for a, b in combinations(found, 2):
-                if a in b or b in a:
-                    continue
-                lo, hi = sorted([body.find(a), body.find(b)])
-                if hi - lo > 64:
-                    continue
-                k = pairing(t, a, b)
-                between = body[lo + len(a) : hi]
-                if (
-                    k not in proposals
-                    and t == "事件"
-                    and not re.search(
-                        "事件|行动|战役|事变|计划", body[lo : hi + len(b) + 6]
-                    )
-                ):
-                    continue
-                if k not in proposals and (
-                    not DIRECT.search(between)
-                    or len(between) > 16
-                    or re.search(r"[。！？；]", between)
-                ):
-                    continue
-                if (
-                    k not in proposals
-                    and len(re.findall(r"[\u4e00-\u9fa5]", DIRECT.sub("", between))) > 4
-                ):
-                    continue
-                fragment = body[max(0, lo - 12) : hi + len(b) + 32]
-                proposals[k]
-                candidates[k].append(dict(n=n, pos=pos, quote=fragment, lane=lane))
+            lo, hi = sorted([body.find(a), body.find(b)])
+            if hi - lo > 64:
+                continue
+            k = pairing(t, a, b)
+            between = body[lo + len(a) : hi]
+            if (
+                k not in proposals
+                and t == "事件"
+                and not re.search(
+                    "事件|行动|战役|事变|计划", body[lo : hi + len(b) + 6]
+                )
+            ):
+                continue
+            if k not in proposals and (
+                not DIRECT.search(between)
+                or len(between) > 16
+                or re.search(r"[。！？；]", between)
+            ):
+                continue
+            if (
+                k not in proposals
+                and len(re.findall(r"[\u4e00-\u9fa5]", DIRECT.sub("", between))) > 4
+            ):
+                continue
+            fragment = body[max(0, lo - 12) : hi + len(b) + 32]
+            proposals[k]
+            candidates[k].append(dict(n=n, pos=pos, quote=fragment, lane=lane))
     locks = {
         pairing(x["type"], x["left"], x["right"]): x
         for x in manual
@@ -844,7 +860,7 @@ def log(db, book, cut, lane, upto):
     return events, live
 
 
-def resolve(db, book, cut, items, lane="", upto=0, *, preview=False):
+def resolve(db, book, cut, items, lane="", upto=0, *, preview=False, scan=None, addressed=None):
     events, live = log(db, book, cut, lane, upto)
 
     # An indexed lookup cache stores only source paragraphs that can reveal an identity.
@@ -892,8 +908,10 @@ def resolve(db, book, cut, items, lane="", upto=0, *, preview=False):
             ]
         return []
 
+    if addressed is None:
+        addressed = source_addresses(db, book, cut, items)
     result = evaluate(book, items, candidates(), live.values(), corroborate,
-                      addressed=source_addresses(db, book, cut, items))
+                      addressed=addressed, scan=scan)
     result["seq"] = events[-1][0] if events else 0
     result["audit"] = [
         dict(seq=i, **x, created=dt, active=i in live) for i, x, dt in reversed(events)

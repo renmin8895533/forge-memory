@@ -39,6 +39,100 @@ def _snapshot(db, book, source, n):
     return state(db, book, origin=source, until=n - 1)
 
 
+def pending_threads(db, book, origin, n):
+    """Verify resolutions against committed earlier chapters, even in a parallel batch."""
+    active = {}
+    for kind, subject in db.execute(
+        """select item->>'kind',item->>'subject'
+        from fm_chapter c cross join lateral
+          jsonb_array_elements(coalesce(c.facts,'[]'::jsonb) || c.manual)
+          with ordinality as f(item,pos)
+        where c.book=%s and ((c.origin=%s and c.n<%s) or (c.origin and not %s))
+          and item->>'kind' in ('伏笔','回收')
+          and not (item @> '{"identity_excluded":true}' or item @> '{"unresolved_identity":true}')
+        order by c.origin desc,c.n,f.pos""", (book, origin, n, origin)
+    ):
+        if kind == "伏笔":
+            active[subject] = None
+        else:
+            active.pop(subject, None)
+    return list(active)
+
+
+class ExtractionWindow:
+    """Job-local history and canon, keyed by the exact original chapter versions.
+
+    Only rows before the requested chapter are eligible. A changed or missing
+    chapter invalidates its suffix. Author rulings can become visible later.
+    Entity evidence and manual decisions are resolved again for each cutoff.
+    """
+
+    def __init__(self, book):
+        import entity
+        self.book = book
+        self.scan = entity.PassageMatches()
+        self.versions = {}
+        self.history = []
+        self.records = []
+        self.addresses = {}
+
+    def manifest(self, db, cut):
+        versions = {n: (cid, ch, loc, proj, rev) for n, cid, ch, loc, proj, rev in db.execute(
+            """select c.n,c.id,c.xmin::text,c.ctid::text,p.xmin::text,p.rev
+            from fm_chapter c left join fm_projection p
+              on p.book=c.book and p.lane='' and p.n=c.n
+            where c.book=%s and c.origin and c.n<=%s""", (self.book,cut))}
+        for n, ids in db.execute(
+            """select f.n,array_agg(r.seq order by r.seq) from fm_ruling r
+               join fm_canon f on f.id=r.fact where f.book=%s and f.lane=''
+               and f.n<=%s and r.at_n<=%s group by f.n""", (self.book,cut,cut)
+        ):
+            if n in versions:
+                versions[n] += (ids,)
+        return versions
+
+    def before(self, db, origin, n):
+        import canon
+        import entity
+        import lore
+
+        last = 0
+        if origin:
+            cut = n - 1
+        else:
+            cut, latest = db.execute("""select count(*) filter(where origin), count(*) filter(where not origin)
+                from fm_chapter where book=%s""",(self.book,)).fetchone()
+            last = min(n-1, latest)
+        if not cut and not last:
+            return lore.build([], 0, 0)
+        canon.sync(db, self.book, cut)
+        versions = self.manifest(db, cut)
+        after = min((k for k in self.versions.keys() | versions.keys()
+                     if self.versions.get(k) != versions.get(k)), default=cut+1) - 1
+        if len(versions) != cut:
+            return _snapshot(db, self.book, origin, n)
+        hist = [x for x in self.history if x["chapter"] <= after]
+        hist.extend(lore.history(db, self.book, until=cut, origin=True, after=after))
+        extra = list(lore.history(db,self.book,until=last,origin=False,continuations_only=True)) if last else []
+        if not hist and not extra:
+            return lore.build([], cut, last)
+        records = [x for x in self.records if x["n"] <= after]
+        if after < cut:
+            records.extend(canon.rows(db, self.book, cut, resolve=False, after=after, synced=True))
+        addressed = {k:v for k,v in self.addresses.items() if v["n"] <= after}
+        if after < cut:
+            addressed.update(entity.source_addresses(db, self.book, cut, [x for x in records if x["n"] > after]))
+        if versions != self.manifest(db, cut):
+            return _snapshot(db, self.book, origin, n)
+        if len(hist) + len(records) <= 64000:
+            self.versions, self.history, self.records = versions, hist, records
+            self.addresses = addressed
+        data = records + [dict(x,n=x["chapter"],lane="",pos=x.get("pos")) for x in extra]
+        result = entity.resolve(db, self.book, cut, data, scan=self.scan, addressed=addressed)
+        # entity.apply decorates each row in place. Never retain these derived names.
+        return lore.build(entity.apply([x.copy() for x in hist] + extra, result, graph=True), cut, last)
+
+
 def _next(db, book, origin, start, end):
     return db.execute(
         """SELECT id,body,origin,n FROM fm_chapter
@@ -68,10 +162,11 @@ def extract_pending(db, book, *, origin=None, start=1, end=None, progress=None):
     if not locked:
         raise ValueError("本书已有提取任务，稍后重试")
     total = 0
+    window = ExtractionWindow(book)
     try:
         while row := _next(db, book, origin, start, end):
             cid, body, source, n = row
-            before = _snapshot(db, book, source, n)
+            before = window.before(db, source, n)
             pending = [t["setup"]["subject"] for t in before["threads"] if not t["resolution"]]
             chars = [
                 {"name": p["name"], "aliases": p["aliases"][:5]}

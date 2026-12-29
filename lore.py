@@ -183,17 +183,17 @@ def tag(row):
     ).hexdigest()[:16]
 
 
-def history(db, book, *, until=None, origin=None):
+def history(db, book, *, until=None, origin=None, after=0, continuations_only=False):
     """An original chapter cutoff never includes the continuation, even if it exists."""
     rows = db.execute(
         """SELECT origin,n,facts,manual,revision FROM fm_chapter
-        WHERE book=%s AND (facts IS NOT NULL OR manual!='[]'::jsonb)
+        WHERE book=%s AND (facts IS NOT NULL OR manual!='[]'::jsonb) AND n>%s AND (not %s OR NOT origin)
+          AND (%s::int IS NULL OR %s::boolean IS NULL OR
+               (origin AND (NOT %s OR n<=%s)) OR (NOT origin AND NOT %s AND n<=%s))
         ORDER BY origin DESC,n""",
-        (book,),
+        (book, after, continuations_only, until, origin, origin, until, origin, until),
     )
     for source, n, items, manual, revision in rows:
-        if until is not None and ((origin is True and not source) or (source == origin and n > until)):
-            continue
         for i, item in enumerate([*(items or []), *manual]):
             row = dict(item, origin=source, chapter=n, slot=i, revision=revision)
             row["id"] = tag(row)
@@ -202,6 +202,8 @@ def history(db, book, *, until=None, origin=None):
 
 def identities(rows):
     """Resolve only unambiguous aliases. Never join two explicit identities on a shared nickname."""
+    from functools import lru_cache
+    norm = lru_cache(maxsize=4096)(normalize)
     names = defaultdict(set)
     display = {}
     pinned = set()
@@ -209,7 +211,7 @@ def identities(rows):
         if item.get('unresolved_identity') or item.get('rejected') or item.get('context_identity'):
             continue
         if item.get('locked') and item.get('identity') == item['subject']:
-            pinned.add(normalize(item['subject']))
+            pinned.add(norm(item['subject']))
         if item["kind"] not in ("人物", "别名", "关系", "状态", "知情", "物资"):
             continue
         if item["kind"] == "别名" and item.get("entity_type") != "人物":
@@ -217,18 +219,18 @@ def identities(rows):
         name = item["subject"]
         if item["kind"] in ("人物", "别名") or item.get("identity"):
             canonical = item.get("identity") or name
-            display.setdefault(normalize(canonical), canonical)
-            names[normalize(name)].add(normalize(canonical))
+            display.setdefault(norm(canonical), canonical)
+            names[norm(name)].add(norm(canonical))
             aliases = (
                 item.get("aliases", [])
                 if item["kind"] == "人物"
                 else ([item["target"]] if item["kind"] == "别名" else [])
             )
             for alias in aliases:
-                names[normalize(alias)].add(normalize(canonical))
+                names[norm(alias)].add(norm(canonical))
         if item.get("target_identity"):
-            key = normalize(item["target_identity"])
-            names[normalize(item["target"])].add(key)
+            key = norm(item["target_identity"])
+            names[norm(item["target"])].add(key)
             display.setdefault(key, item["target_identity"])
     # Some models introduce an alias in one chapter as a stand-alone person.
     # Follow explicit alias edges, but keep multi-owner names unresolved.
@@ -239,7 +241,7 @@ def identities(rows):
         if item.get("kind") not in ("人物","别名","关系","状态","知情","物资"):continue
         aliases = [item["target"]] if item["kind"] == "别名" else item.get("aliases", [])
         for alias in aliases:
-            linked[normalize(alias)].add(normalize(item.get("identity") or item["subject"]))
+            linked[norm(alias)].add(norm(item.get("identity") or item["subject"]))
     for alias, owners in names.items():
         # A bare mention is not a second owner. Preserve explicit author locks.
         if alias not in pinned and len(owners) > 1 and alias in owners:
@@ -250,8 +252,8 @@ def identities(rows):
             names[alias] = owners
 
     def resolve(s, identity=""):
-        key = normalize(s)
-        if identity and (normalize(identity) != key or key in pinned):
+        key = norm(s)
+        if identity and (norm(identity) != key or key in pinned):
             return identity
         seen = set()
         while len(names.get(key, ())) == 1:

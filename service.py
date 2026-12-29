@@ -24,12 +24,13 @@ import chapter_work
 import lore
 import manuscript
 import model_router as models
+import agy_link
 import reading
 import speed
 import story
 import writing
 
-VERSION = "2.1.1"
+VERSION = "2.2.0"
 
 
 @asynccontextmanager
@@ -41,6 +42,8 @@ async def lifespan(app):
     with pg.connect() as db:
         pg.init(db)
         speed.init(db)
+        agy_link.set_catalog(hub.system(db, "agy_models", []))
+        models.agy_relay = models.Relay(google=True)
     worker = jobs.Worker() if os.getenv("FORGE_WORKER", "1") == "1" else None
     stop = Event()
     reaper = Thread(target=speed.maintain, args=(stop,), daemon=True, name="forge-idle")
@@ -223,6 +226,34 @@ class Bridge(BaseModel):
     id: str = Field(default="", max_length=64)
     answer: str = Field(default="", max_length=1000000)
     error: str = Field(default="", max_length=32)
+
+
+class GoogleBridge(Bridge):
+    usage: dict = Field(default_factory=dict, max_length=6)
+
+
+@app.post("/antigravity/claim")
+def agy_claim(req: GoogleBridge):
+    names = list(agy_link.catalog(req.models))
+    if names != list(agy_link.CATALOG):
+        from psycopg.types.json import Jsonb
+        with pg.connect() as db:
+            db.execute("""insert into fm_system(name,value) values('agy_models',%s)
+                          on conflict(name) do update set value=excluded.value""", (Jsonb(names),))
+        agy_link.set_catalog(names)
+    return models.agy_relay.claim(req.worker, names)
+
+
+@app.post("/antigravity/reply")
+def agy_reply(req: GoogleBridge):
+    return {"accepted": models.agy_relay.finish(req.worker,req.id,req.answer,req.error,req.usage)}
+
+
+@app.post("/antigravity/leave")
+def agy_leave(req: GoogleBridge):
+    with models.agy_relay.cv:
+        models.agy_relay.agents.pop(req.worker,None)
+    return {"ok":True}
 
 
 @app.post("/bridge/claim")
@@ -500,10 +531,14 @@ def handle(req: Request):
             if a == "probe":
                 start = time.monotonic()
                 db.commit()
-                result = models.chat(
-                    req.role, '连接测试，请返回 {"ok":true}', dict(probe=True), req.model or None
-                )
-                if result.get("ok") is not True:
+                google = req.model.startswith(agy_link.PREFIX)
+                data = dict(probe=True)
+                prompt = '连接测试，请返回 {"ok":true}'
+                if google:
+                    data["sample"] = "暮色里，摆渡人把铜铃挂在船头。"
+                    prompt = '连接测试，提取 sample 中挂在船头的物品原名。返回 {"ok":true,"item":"物品原名"}'
+                result = models.chat(req.role, prompt, data, req.model or None)
+                if result.get("ok") is not True or (google and result.get("item") != "铜铃"):
                     raise ValueError("模型返回值未通过 JSON 连接测试")
                 return dict(
                     ok=True, elapsed_ms=round(1000 * (time.monotonic() - start)), budget=models.budget(db)

@@ -414,17 +414,18 @@ def decide(db, book, doc):
     return {"seq": seq, "affected": affected, "review_from": effective}
 
 
-def rows(db, book, cut, lane="", upto=0,resolve=True, *, preview=False):
-    sync(db, book, cut)
+def rows(db, book, cut, lane="", upto=0,resolve=True, *, preview=False, after=0, synced=False):
+    if not synced:
+        sync(db, book, cut)
     out = []
     for ref, ln, n, rev, d, stamp, current, seq, patch, why, at in db.execute(
         """
  select c.id,c.lane,c.n,c.rev,c.data,c.recorded,c.rev=p.rev,v.seq,v.correction,v.reason,v.at_n
  from fm_canon c join fm_projection p using(book,lane,n)
  left join lateral (select * from fm_ruling where fact=c.id and at_n<=case when c.lane='' then %s else %s end order by seq desc limit 1) v on true
- where c.book=%s and ((c.lane='' and c.n<=%s) or (%s!='' and c.lane=%s and c.n<=%s))
+ where c.book=%s and ((c.lane='' and c.n<=%s and c.n>%s) or (%s!='' and c.lane=%s and c.n<=%s))
  and (c.rev=p.rev or v.correction->>'locked'='true') order by c.n,c.rev,c.slot""",
-        (cut, upto, book, cut, lane, lane, upto),
+        (cut, upto, book, cut, after, lane, lane, upto),
     ):
         x = dict(
             d,

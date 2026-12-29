@@ -422,7 +422,7 @@ def normalize(uid, data, old, default=None):
     if (
         not isinstance(uid, str)
         or not ID.fullmatch(uid)
-        or uid in ("openai-codex", "constructor", "prototype")
+        or uid in ("openai-codex", "antigravity", "constructor", "prototype")
     ):
         raise ValueError("标识用英文、数字、短横线或点，开头须为字母或数字")
     base, api, stored, same = credential(data, old, default)

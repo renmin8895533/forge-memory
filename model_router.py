@@ -20,6 +20,7 @@ from urllib.parse import urlsplit
 
 import httpx
 import codex_native
+import agy_link
 import provider_store
 import studio_policy as policy
 from psycopg.types.json import Jsonb
@@ -112,7 +113,7 @@ def bridge_models():
             provider_store.visible(_list(os.getenv("FORGE_DSH_MODELS", "")))
             + list(roster.bundle().get("catalog", {}))
         )
-        if name not in hosted
+        if name not in hosted and not name.startswith(agy_link.PREFIX)
     ]
 
 
@@ -142,7 +143,7 @@ def allowed(role):
         names += _list(os.getenv(key + "_MODELS", "")) + [os.getenv(key + "_MODEL", "")]
         if key == "WRITE":
             names += _list(os.getenv("CANDIDATES", ""))
-    return list(dict.fromkeys(provider_store.visible(m for m in names if m)))
+    return list(dict.fromkeys(provider_store.visible(m for m in names if m and not m.startswith(agy_link.PREFIX)))) + list(agy_link.CATALOG)
 
 
 def checked(mapping):
@@ -194,6 +195,8 @@ def info(db, book):
         official_online=codex_native.SOCKET.is_socket(),
         bridge=bridge_models(),
         online=relay.online(),
+        antigravity=list(agy_link.CATALOG),
+        agy_online=agy_relay.online(),
         budget=budget(db),
     )
 
@@ -250,7 +253,8 @@ class Task:
 
 
 class Relay:
-    def __init__(self):
+    def __init__(self, google=False):
+        self.google = google
         self.cv = threading.Condition()
         # The Windows bridge consumes one request at a time. Wait our turn
         # before reserving an allowance, even across simultaneous books.
@@ -269,7 +273,7 @@ class Relay:
         deadline = time.monotonic() + timeout
         with self.cv:
             self.online()
-            accepted = set(bridge_models()).intersection(models)
+            accepted = set(agy_link.CATALOG if self.google else bridge_models()).intersection(models)
             if not accepted:
                 return {"disabled": True}
             self.agents[worker] = (time.monotonic(), accepted)
@@ -293,12 +297,18 @@ class Relay:
                     return {}
                 self.cv.wait(remaining)
 
-    def finish(self, worker, id, answer, error):
+    def finish(self, worker, id, answer, error, usage=None):
         with self.cv:
             task = self.tasks.get(id)
             if not task or not task.worker or task.worker != worker or task.answer is not None:
                 return False
             task.answer = answer
+            if self.google and isinstance(usage,dict):
+                task.usage = {k: v for k,v in usage.items()
+                              if k in ('input_tokens','output_tokens','cache_hits','thinking_tokens')
+                              and type(v) is int and 0 <= v < 10**9}
+                if 'cache_hits' in task.usage:
+                    task.usage['cached_input_tokens'] = task.usage.pop('cache_hits')
             if worker in self.agents:
                 self.agents[worker] = (time.monotonic(), self.agents[worker][1])
             # Never echo opaque provider diagnostics, URLs or credentials.
@@ -314,7 +324,7 @@ class Relay:
                     "truncated",
                     "network",
                     "quota",
-                    "empty",
+                    "empty", "unconfirmed", "unexpected_tool",
                 }
                 else ("failed" if error else "")
             )
@@ -327,11 +337,19 @@ class Relay:
             self.cv.notify_all()
             try:
                 if not self.cv.wait_for(lambda: bool(task.worker), min(12, timeout)):
+                    if self.google:
+                        raise ModelError("电脑端 Antigravity 未接收请求，请检查连接器")
                     raise ModelError("未连接到匹配的 DSH 模型，请打开已配置的 Windows 插件")
                 if not self.cv.wait_for(lambda: task.answer is not None, timeout):
                     task.uncertain=True
-                    raise ModelError("DSH 响应超时，已保留进度")
+                    raise ModelError(("Antigravity" if self.google else "DSH")+" 响应超时，已保留进度")
                 if task.error:
+                    if self.google:
+                        task.uncertain = task.error in ("timeout","unconfirmed","network","failed")
+                        message = {"quota":"本期额度不足，不使用额外积分","unexpected_tool":"已拒绝工具调用",
+                                   "refused":"所选档位与客户端不符","offline":"电脑端不可用",
+                                   "invalid":"返回格式无效","truncated":"输入内容过长"}
+                        raise ModelError("Antigravity " + message.get(task.error, "未能完成任务"))
                     task.uncertain=task.error=="timeout"
                     raise ModelError(
                         "DSH 模型调用失败（" + task.error + "）", task.error in ("busy", "timeout")
@@ -342,6 +360,7 @@ class Relay:
 
 
 relay = Relay()
+agy_relay = Relay(google=True)
 
 
 def parse_json(text):
@@ -488,24 +507,30 @@ def chat(role, instruction, data, model=None):
     roster.tune(task, "EXTRACT" if role=="REFINE" and not selected().get(role) and not explicit else role)
     if "probe" in data:
         task.max_tokens = min(task.max_tokens, 1000)
-    via_dsh = model in bridge_models()
+    google = model.startswith(agy_link.PREFIX)
+    via_dsh = not google and model in bridge_models()
     attempts = 1 if "probe" in data else max(1, min(int(os.getenv("FORGE_MAX_ATTEMPTS", "2")), 3))
     try:
-        with relay.serial if via_dsh else nullcontext():
+        with agy_relay.serial if google else relay.serial if via_dsh else nullcontext():
             return send(book, role, task, via_dsh, attempts)
     except ModelError as exc:
         backup = roster.SETTINGS.get().get("fallback", {}).get(model)
-        if explicit or not exc.retryable or backup not in allowed(role) or "probe" in data:
+        if google or explicit or not exc.retryable or backup not in allowed(role) or "probe" in data:
             raise
         return chat(role, instruction, data, backup)
 
 
 def send(book, role, task, via_dsh, attempts):
     model = task.model
-    cli = model in codex_native.local_aliases()
+    google = model.startswith(agy_link.PREFIX)
+    if google:
+        if model not in agy_relay.online():
+            raise ModelError("Antigravity 离线，请在电脑上启动 Forge 连接器并登录官方客户端")
+        via_dsh = False
+    cli = not google and model in codex_native.local_aliases()
     if cli and not codex_native.enabled(model):
         raise ModelError("N100 Codex CLI 未就绪")
-    for attempt in range(1 if cli else attempts):
+    for attempt in range(1 if cli or google else attempts):
         start = time.monotonic()
         if via_dsh:
             with relay.cv:
@@ -517,7 +542,9 @@ def send(book, role, task, via_dsh, attempts):
         outcome = "failed"
         try:
             task = Task(model, task.system, task.prompt, task.max_tokens, settings=task.settings)
-            if cli:
+            if google:
+                answer = agy_relay.ask(task)
+            elif cli:
                 answer = codex_native.request(task)
             else:
                 answer = relay.ask(task) if via_dsh else endpoint(role, task)

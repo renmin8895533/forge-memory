@@ -112,15 +112,8 @@ def ops(db, book, offset=0, *, queue_only=False):
     if queue_only:
         return dict(queue=queue)
     page_size=10
-    rows=db.execute("""SELECT book,chapter,model,count(*),count(*) filter(where outcome='failed'),
-        sum(coalesce(input_tokens,0)+coalesce(output_tokens,0)),count(*) filter(where amount is null),sum(amount),
-        sum(cache_hits) filter(where input_tokens>0),sum(input_tokens) filter(where cache_hits is not null),
-        role, (started at time zone 'Asia/Shanghai')::date::text as day, t.version, count(cache_hits),sum(t.paid),
-        count(*) filter(where settlement='subscription'),count(*) filter(where input_tokens is null),
-        count(*) filter(where (outcome='unknown' or outcome='started' and started<now()-interval '1 hour') and not coalesce(t.retry_ok,false)),count(*) over()
-        FROM fm_calls c left join fm_call_trace t using(id)
-        GROUP BY book,chapter,model,role,day,t.version ORDER BY max(started) desc,max(id) desc limit %s offset %s""",
-        (page_size, offset)).fetchall()
+    import usage_rollup
+    rows = usage_rollup.page(db, page_size, offset)
     if offset and not rows:
         return ops(db,book)
     costs=[dict(book=b,n=n,model=m,count=c,errors=f,tokens=t or 0,unknown=u,amount=float(a) if a is not None else None,

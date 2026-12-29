@@ -2,6 +2,7 @@
 
 import os, json, math
 import studio_policy as policy
+import agy_link
 from pathlib import Path
 from contextvars import ContextVar
 from psycopg.types.json import Jsonb
@@ -58,7 +59,7 @@ def load(db, book):
 
 
 def public(db, book, names):
-    meta = bundle().get("catalog", {})
+    meta = {**bundle().get("catalog", {}), **agy_link.CATALOG}
     catalog = {}
     for alias in names:
         item = meta.get(alias, {})
@@ -75,7 +76,7 @@ def save(db, book, data, names):
         raise ValueError("设置字段无效")
     row=db.execute("select data from fm_options where book=%s",(book,)).fetchone()
     result = row[0] if row else {}
-    catalog = bundle().get("catalog", {})
+    catalog = {**bundle().get("catalog", {}), **agy_link.CATALOG}
     if "role_efforts" in data:
         roles=data["role_efforts"]
         if not isinstance(roles,dict) or set(roles)-{"EXTRACT","PLAN","WRITE","REVIEW",*EXTRA}:raise ValueError("未知角色")
@@ -106,6 +107,8 @@ def save(db, book, data, names):
         for k, v in params.items():
             if v is None or v == "":
                 continue
+            if name in agy_link.CATALOG and k in ("output","temperature"):
+                raise ValueError("Antigravity 由官方客户端决定温度和输出长度")
             if k == "effort":
                 if v not in EFFORTS or v not in (item.get("efforts") or EFFORTS):
                     raise ValueError("不支持的思考强度")
@@ -126,7 +129,8 @@ def save(db, book, data, names):
     if "fallback" in data:
         f = data["fallback"]
         if not isinstance(f, dict) or any(
-            not isinstance(v, str) or k not in names or v not in names or v == k for k, v in f.items()
+            not isinstance(v, str) or k not in names or v not in names or v == k
+            or k in agy_link.CATALOG or v in agy_link.CATALOG for k, v in f.items()
         ):
             raise ValueError("备用模型须不同")
         result["fallback"] = f

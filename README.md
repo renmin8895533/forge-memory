@@ -1,4 +1,9 @@
-# Forge Memory · 长篇小说记忆库 v2.1.1
+# Forge Memory · 长篇小说记忆库 v2.2.0
+
+## 2.2.0
+
+- 连续提取时复用已核对的前文章节，任务用量按变更分组更新。详见[验收记录](ACCEPTANCE.md)。
+- [创作工作台](WORKBENCH.md)可选电脑上的 Google Antigravity。电脑通过 SSH 主动连接 N100，Antigravity 也可独立只读检索书库。参阅[安装指南](N100.md)。
 
 ## 2.1.1
 
