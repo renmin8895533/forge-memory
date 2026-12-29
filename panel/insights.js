@@ -80,75 +80,132 @@ export function insights(ui) {
   }
   function remember(name, value) {
     if (!names.has(name)) return
+    dismiss()
     const v = (value ?? input(name, dialog.open ? dialog : app)).trim()
     if (v && v.length <= 240) replace(name, [v, ...recent(name).filter((k) => k !== v)].slice(0, 10))
   }
+  let active = null
+  let sequence = 0
   function history(name) {
     if (!names.has(name)) return ''
-    const show = (host) => {
-      const refresh = () => {
-        const items = recent(name)
-        ui.release(host)
-        host.innerHTML =
-          list(
-            items,
-            (s) =>
-              split(
-                btn(
-                  s,
-                  () => {
-                    const node = host.closest('.recent-field').querySelector('input')
-                    node.value = s
-                    node.dispatchEvent(new Event('input', { bubbles: true }))
-                    host.hidden = true
-                    host.previousElementSibling.setAttribute('aria-expanded', 'false')
-                    node.focus()
-                  },
-                  'bare small',
-                ),
-                btn(
-                  '删除',
-                  () => {
-                    replace(
-                      name,
-                      items.filter((k) => k !== s),
-                    )
-                    refresh()
-                  },
-                  'bare small danger',
-                ),
-              ),
-            '尚无最近搜索',
-          ) +
-          (items.length
-            ? btn(
-                '清空本栏记录',
-                () => {
-                  replace(name, [])
-                  refresh()
-                },
-                'bare small danger',
-              )
-            : '') +
-          hint('仅保留本机本书最近十次短查询')
-      }
-      refresh()
-    }
-    return (
-      '<span class="recent">' +
-      btn(
-        '最近搜索',
-        (el) => {
-          const host = el.nextElementSibling
-          host.hidden = !host.hidden
-          el.setAttribute('aria-expanded', String(!host.hidden))
-          if (!host.hidden) show(host)
-        },
-        'bare small',
-      ).replace('<button ', '<button aria-expanded="false" ') +
-      '<span hidden class="recent-items"></span></span>'
-    )
+    return '<div hidden class="recent recent-items" popover="manual" role="dialog" aria-label="最近搜索" id="recent-' + (++sequence) + '"></div>'
   }
+  function dismiss() {
+    if (!active) return
+    const { field, menu } = active
+    active = null
+    if (menu.isConnected && menu.hidePopover) menu.hidePopover()
+    menu.hidden = true
+    menu.replaceChildren()
+    field.setAttribute('aria-expanded', 'false')
+  }
+  function position() {
+    if (!active) return
+    const { field, menu } = active
+    if (!field.isConnected || !menu.isConnected) return dismiss()
+    const rect = field.getBoundingClientRect()
+    const screen = window.visualViewport
+    const width = screen?.width || window.innerWidth
+    const left = screen?.offsetLeft || 0
+    const top = screen?.offsetTop || 0
+    const bottom = top + (screen?.height || window.innerHeight)
+    if (rect.bottom < top || rect.top > bottom) return dismiss()
+    const below = bottom - rect.bottom - 12, above = rect.top - top - 12
+    const up = below < 190 && above > below
+    const size = Math.min(width - 20, Math.max(260, rect.width))
+    menu.style.width = size + 'px'
+    menu.style.left = Math.max(left + 10, Math.min(rect.left, left + width - size - 10)) + 'px'
+    menu.style.maxHeight = Math.max(60, Math.min(310, up ? above : below)) + 'px'
+    menu.style.top = (up ? rect.top - 5 - menu.offsetHeight : rect.bottom + 5) + 'px'
+  }
+  function suggest(field, filter = '') {
+    const menu = field.closest('.recent-field')?.querySelector('.recent-items')
+    if (!menu) return
+    if (active?.field !== field) dismiss()
+    const key = filter.trim().toLowerCase()
+    const items = recent(field.name).filter(s => s.toLowerCase().includes(key))
+    if (!items.length) return dismiss()
+    const opening = !active
+    active = { field, menu, items, filter }
+    menu.innerHTML =
+      '<div class="recent-head">最近搜索<button type="button" data-clear>清空记录</button></div>' +
+      items.map((s, i) =>
+        '<div class="recent-row"><button type="button" data-pick="' + i + '" title="' + e(s) + '">' + e(s) +
+        '</button><button type="button" data-forget="' + i + '" aria-label="删除记录 ' + e(s) + '">删除</button></div>'
+      ).join('')
+    menu.hidden = false
+    if (opening && menu.showPopover) menu.showPopover()
+    field.setAttribute('aria-controls', menu.id)
+    field.setAttribute('aria-expanded', 'true')
+    menu.scrollTop = 0
+    position()
+  }
+  const searchBox = '.recent-field input'
+  document.addEventListener('focusin', ({ target }) => {
+    if (target.matches(searchBox)) {
+      if (active?.field !== target) suggest(target)
+    }
+    else if (!active?.menu.contains(target)) dismiss()
+  })
+  document.addEventListener('focusout', ev => {
+    if (active && !active.field.closest('.recent-field')?.contains(ev.relatedTarget)) dismiss()
+  })
+  document.addEventListener('pointerdown', ev => {
+    if (active && !active.menu.contains(ev.target) && ev.target !== active.field) dismiss()
+  })
+  // Keep the input focused until a row receives its click, including on touch browsers.
+  document.addEventListener('mousedown', ev => {
+    if (active?.menu.contains(ev.target) && ev.target.closest('button')) ev.preventDefault()
+  })
+  document.addEventListener('input', ev => {
+    if (ev.target.matches(searchBox) && !ev.isComposing && ev.target === document.activeElement)
+      suggest(ev.target, ev.target.value)
+  })
+  document.addEventListener('click', ev => {
+    if (ev.target.matches(searchBox)) {
+      if (!active) suggest(ev.target)
+      return
+    }
+    const button = ev.target.closest('button')
+    if (!active || !button || !active.menu.contains(button)) return
+    const { field, items, filter, menu } = active
+    const scroll = menu.scrollTop
+    if (button.hasAttribute('data-pick')) {
+      field.value = items[Number(button.dataset.pick)]
+      field.focus({preventScroll:true})
+      field.dispatchEvent(new Event('input', {bubbles:true}))
+      dismiss()
+      return
+    }
+    const item = items[Number(button.dataset.forget)]
+    if (!replace(field.name, button.hasAttribute('data-clear') ? [] : recent(field.name).filter(s => s !== item)))
+      return toast('本机无法更改搜索记录', true)
+    field.focus({preventScroll:true})
+    suggest(field, filter)
+    menu.scrollTop = scroll
+  })
+  document.addEventListener('keydown', ev => {
+    if (ev.isComposing || ev.altKey || ev.ctrlKey || ev.metaKey) return
+    if (!active && ev.target.matches(searchBox) && ['ArrowDown','ArrowUp'].includes(ev.key)) suggest(ev.target)
+    if (!active || (ev.target !== active.field && !active.menu.contains(ev.target))) return
+    if (ev.key === 'Escape') {
+      ev.preventDefault()
+      ev.stopPropagation()
+      active.field.focus({preventScroll:true})
+      dismiss()
+    } else if (ev.key === 'ArrowDown' || ev.key === 'ArrowUp') {
+      ev.preventDefault()
+      const options = [active.field, ...active.menu.querySelectorAll('[data-pick]')]
+      const i = Math.max(0, options.indexOf(ev.target))
+      options[(i + (ev.key === 'ArrowDown' ? 1 : -1) + options.length) % options.length].focus()
+    }
+  }, true)
+  document.addEventListener('scroll', ev => {
+    if (active && ev.target !== active.menu) position()
+  }, true)
+  window.addEventListener('resize', position)
+  window.visualViewport?.addEventListener('resize', position)
+  window.visualViewport?.addEventListener('scroll', position)
   const types = ['人物', '地点', '势力', '物品', '能力', '事件', '世界观']
   async function identities(tab = 'pending', query = '', offset = 0, key = '') {
     const size = 8,
@@ -668,5 +725,5 @@ export function insights(ui) {
       true,
     )
   }
-  return { identities, growth, history, remember }
+  return { identities, growth, history, remember, dismiss }
 }

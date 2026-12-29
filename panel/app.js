@@ -167,6 +167,7 @@ const select = (label, name, values, v) =>
   '<label>' + e(label) + '<select name="' + name + '">' + opts(values, v) + '</select></label>'
 const field = (label, name, value = '', attrs = '') => {
   const history=ui.insights.history(name)
+  if (history) attrs += ' autocomplete="off" role="combobox" aria-haspopup="dialog" aria-expanded="false"'
   const html='<label>' + e(label) + '<input name="' + name + '" value="' + e(value) + '" ' + attrs + '></label>'
   return history?'<div class="recent-field">'+html+history+'</div>':html
 }
@@ -390,6 +391,7 @@ try {
   applyTheme(localStorage.getItem('forge-theme') === 'night')
 } catch {}
 function clearBook() {
+  ui.insights.dismiss()
   pageRead.abort()
   pageRead = new AbortController()
   summaryCache = null
@@ -552,6 +554,7 @@ async function navigate(next, preserve = false, back = false) {
     if (trail.length > 60) trail.shift()
   }
   const id = ++rev, top = preserve ? window.scrollY : 0
+  ui.insights.dismiss()
   pageRead.abort()
   pageRead = new AbortController()
   dialog.close()

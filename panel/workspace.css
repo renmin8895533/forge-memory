@@ -501,9 +501,30 @@ dialog.immersive {
 .roll-help>label {cursor:help}
 .roll-help [role=tooltip] {display:none;background:#173d36;color:#fff;border-radius:10px;padding:.7rem .85rem;line-height:1.65;font-size:.86rem;box-shadow:0 6px 24px #0002;overflow-wrap:anywhere}
 .roll-help:is(:focus-within,:hover)>[role=tooltip]{display:block;margin-top:.45rem}
-.recent-field {flex:1}
-.recent>.small {min-height:1.7rem;padding:.15rem 0;font-size:.78rem}
-.recent-items:not([hidden]) {display:grid;gap:.3rem;border:1px solid #82968e55;padding:.5rem;border-radius:.7rem}
-.recent-items button {white-space:normal;overflow-wrap:anywhere;text-align:left}
-.recent-items .danger {flex-shrink:0}
+.recent-field {flex:1; min-width:min(120px,100%)}
+.recent-items {
+  position:fixed; inset:auto; z-index:1000; margin:0; padding:0 6px 6px;
+  background:var(--paper); color:var(--ink); border:1px solid var(--line);
+  border-radius:12px; box-shadow:0 9px 30px #18383221;
+  overflow:auto; overscroll-behavior:contain; scroll-padding-top:44px;
+}
+.recent-items[hidden] {display:none}
+.recent-row,.recent-head {display:flex; align-items:center; gap:4px}
+.recent-head {
+  position:sticky; top:0; padding:4px 0 4px 10px; justify-content:space-between;
+  background:var(--paper); color:var(--muted); font-size:13px; font-weight:600;
+  border-bottom:1px solid var(--line);
+}
+.recent-items button {
+  display:block; color:var(--muted); background:transparent; white-space:nowrap;
+  padding:6px 10px; border:none; min-height:36px; font-size:13px; flex-shrink:0;
+}
+.recent-items [data-pick] {
+  flex:1; min-width:0; text-align:left; color:var(--ink);
+  text-overflow:ellipsis; overflow:hidden; font-size:14px;
+}
+.recent-row:hover,.recent-items button:focus-visible {background:var(--mist);border-radius:7px}
+.recent-items button:focus-visible {outline:2px solid var(--forest);outline-offset:-2px}
+.recent-items :is([data-forget],[data-clear]):hover {color:var(--red)}
+@media (pointer:coarse) {.recent-items button {min-height:44px}}
 #cost-list {scroll-margin-top:6rem}
