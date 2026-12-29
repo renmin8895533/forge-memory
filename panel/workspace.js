@@ -67,8 +67,8 @@ export function workspace(ui) {
     REVISE: '文字精修',
     CHIEF: '主编终审',
   }
-  let filters={}
-  function reset(){filters={};prod.reset()}
+  let filters={}, costOffset=0, queueVersion=null
+  function reset(){filters={};costOffset=0;queueVersion=null;prod.reset()}
   function task(kind, body, warning, finish) {
     const target = book()
     confirmBox('提交模型任务', warning + ' 将发送所需素材并消耗模型额度。', async () => {
@@ -594,7 +594,8 @@ export function workspace(ui) {
     )
   }
   async function ops() {
-    const d = await canvas('ops',{offset: filters.cost || 0})
+    const d = await canvas('ops',{offset:costOffset})
+    queueVersion = JSON.stringify(d.queue)
     const set = async (kind, index = 0) => {
       await write(kind, { index })
       await refresh(kind === 'snapshot' ? '已提交快照' : '已保存')
@@ -720,7 +721,7 @@ export function workspace(ui) {
       const key=book(),token=++costToken
       const next=await canvas('ops',{offset:(p-1)*size})
       if (!el?.isConnected || key!==book() || token!==costToken) return
-      filters.cost=next.cost_offset||0
+      costOffset=next.cost_offset||0
       ui.release(el)
       el.innerHTML=costRows(next)
       el.scrollIntoView?.({block:'start'})
@@ -751,11 +752,14 @@ export function workspace(ui) {
   async function tick() {
     const el = $('#ops-list')
     if (!el || document.hidden || dialog.open || el.contains(document.activeElement)) return
-    const data = await canvas('ops')
-    if (el.isConnected && !dialog.open && !el.contains(document.activeElement)) {
+    const data = await canvas('ops',{mode:'queue'})
+    const version = JSON.stringify(data.queue)
+    if (version !== queueVersion && el.isConnected && !dialog.open && !el.contains(document.activeElement)) {
       ui.release(el)
       el.innerHTML = queues(data)
+      queueVersion = version
     }
+    return data.queue.some(j => ['running','queued','pausing'].includes(j.status))
   }
   return { focusBar:prod.focusBar, auto:prod.auto,autoTick:prod.tick, models, canon:prod.canon, study, skills, ops, marks, annotate, reset, tick }
 }

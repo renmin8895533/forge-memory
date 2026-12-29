@@ -110,9 +110,15 @@ let csrf = '',
   center = '',
   tpage = 0,
   keyword = '',
+  threadOffset = 0,
+  flagOffset = 0,
+  relationOffset = 0,
   threadFilter = '',
   timelineFilter = '',
   focusName = ''
+let pageRead = new AbortController(), summaryCache = null
+const readActions = new Set(['books','library','status','graph','timeline','jobs','reading','chapter',
+  'canvas','review_queue','models','providers','recall','versions','map','card','style','desk','manuscript','runs'])
 const handlers = new Map()
 const bind = (fn) => {
   handlers.set(++serial, fn)
@@ -238,7 +244,7 @@ async function use(fn, el) {
   try {
     await fn(el)
   } catch (error) {
-    toast(error.message, true)
+    if (error.name !== 'AbortError') toast(error.message, true)
   } finally {
     if (el) {
       delete el.dataset.busy
@@ -263,24 +269,36 @@ async function rpc(path, data) {
   const r = await fetch('./' + path, {
     method: data ? 'POST' : 'GET',
     mode: 'same-origin',
+    signal: path === 'request' && readActions.has(data?.action) ? pageRead.signal : undefined,
     cache: 'no-store',
     redirect: 'error',
     headers: { 'Content-Type': 'application/json', 'X-Forge-Panel': '1', 'X-Forge-CSRF': csrf },
     body: data ? JSON.stringify(data) : undefined,
   })
-  const reply = await r.json().catch(() => ({ detail: '网络中断，请刷新后检查进度' }))
+  const reply = await r.json().catch(error => {
+    if (error.name === 'AbortError') throw error
+    throw Error('网络中断，请刷新后检查进度')
+  })
   if (r.status === 401 && path !== 'login') login()
   if (!r.ok) throw Error(reply.detail || '请求失败')
   return reply
 }
 const ask = async (action, args = {}) => {
-  const selected=book||'书库'
+  const importing = ['upload','preview','import'].includes(action)
+  const selected = (importing && args.book) || book || '书库'
+  const generation = rev
+  const read = readActions.has(action)
+  if (!read) summaryCache = null
   if (args.confirm===true && ['probe','create_task','extract','refine','workshop','serial','audition','reconcile','resume'].includes(action)){
     const result=await rpc('request',{action:'canvas',kind:'notices',book:selected,fact:{action,kind:args.kind,model:args.model,mode:args.mode,job:args.job,flow:args.fact?.flow,reviewers:args.fact?.reviewers,op:args.fact?.action,revise:args.revise,renew:args.renew}})
     if(selected!==(book||'书库'))throw Error('书库已切换')
     if(result.items.length&&!window.confirm('供应商时段提醒（北京时间）\n'+result.items.map(x=>x.alias+' · '+x.band).join('\n')+'\n后台连续任务可能跨时段，是否继续？'))throw Error('已取消本次调用')
   }
-  return rpc('request',{...args,action,book:selected})
+  const result = await rpc('request',{...args,action,book:selected})
+  if (!read) summaryCache = null
+  if (read && generation !== rev) throw new DOMException('已切换页面','AbortError')
+  if (action === 'library') summaryCache = { book:selected, time:performance.now(), data:result }
+  return result
 }
 function pageJump(current,total,move){
   const last=Math.max(1,total)
@@ -372,6 +390,11 @@ try {
   applyTheme(localStorage.getItem('forge-theme') === 'night')
 } catch {}
 function clearBook() {
+  pageRead.abort()
+  pageRead = new AbortController()
+  summaryCache = null
+  graph = null
+  relationOffset = threadOffset = flagOffset = 0
   trail.length = 0
   space.reset()
   studioUI.reset()
@@ -491,7 +514,7 @@ function shell() {
       },
       'bare small theme',
     ) +
-    ib('刷新', 'refresh', () => navigate(page, true)) +
+    ib('刷新', 'refresh', () => {summaryCache = null;return navigate(page, true)}) +
     btn('导入原著', openUpload, 'primary', 'upload') +
     '</header><div id="view"><div class="loading">正在读取书库…</div></div></main>'
   const selected = $('nav .active')
@@ -503,78 +526,138 @@ function shell() {
     use(() => (value ? changeBook(value) : openUpload()))
   }
 }
+function graphRequest(next) {
+  if (next === 'overview') return ask('graph', {mode:'overview'})
+  if (next === 'graph') return ask('graph', {
+    ...cutoff, mode:'people', query:center, offset:relationOffset, limit:12,
+  })
+  if (next === 'threads') return ask('graph', {mode:'threads',query:threadFilter,offset:threadOffset,limit:12})
+  if (next === 'review') return ask('graph', {mode:'review',offset:flagOffset,limit:10})
+  return null
+}
+function bookSummary(next) {
+  // Reuse only the small heading/progress snapshot during rapid navigation.
+  // Live job controls, graph evidence and saved text are always read afresh.
+  if (summaryCache?.book === book && performance.now() - summaryCache.time < 10000 &&
+      !['overview','library','desk','writing'].includes(next) &&
+      !summaryCache.data.jobs.some(j=>['queued','running','pausing'].includes(j.status)))
+    return summaryCache.data
+  return ask('library')
+}
 async function navigate(next, preserve = false, back = false) {
-  if (book && page !== next && !back && content() && $('#books') && $('#books').value === book) {
+  const sameBook = book && content() && $('#books')?.value === book
+  const reuse = sameBook && page === next && content().dataset.ready === 'yes'
+  if (sameBook && page !== next && !back) {
     trail.push(page)
     if (trail.length > 60) trail.shift()
   }
-  const id = ++rev,
-    top = preserve ? window.scrollY : 0
+  const id = ++rev, top = preserve ? window.scrollY : 0
+  pageRead.abort()
+  pageRead = new AbortController()
   dialog.close()
+  ui.release(dialog)
   dialog.innerHTML = ''
-  handlers.clear()
   page = next
-  shell()
-  if(!book&&next==='auto'){content().innerHTML=await space.auto();return}
-  if (!book) {
-    content().innerHTML = box(
-      '',
-      empty(
-        '创建第一本书',
-        '选择 TXT 或 Markdown 稿件，先核对分章，再导入。',
-        wrap(btn('自动开新书',()=>navigate('auto'),'primary','pen')+btn('导入原著', openUpload, '', 'upload')),
-      ),
-    )
-    return
+  if (!reuse) {
+    handlers.clear()
+    shell()
   }
-  const [data, g] = await Promise.all([
-    ask('library'),
-    next === 'overview' || next === 'graph' || next === 'threads' || next === 'review' ? ask('graph') : null,
-  ])
-  if (id !== rev) return
-  studioUI.load(data)
-  status = { ...data.status, jobs: data.jobs, budget: data.budget, bridge: data.bridge }
-  graph = g
-  const render = {
-    overview,
-    library,
-    reading: studioUI.reading,
-    desk: studioUI.desk,
-    search,
-    graph: characters,
-    timeline,
-    threads,
-    review,
-    canon:space.canon,
-    writing,
-    auto:space.auto,
-    models: space.models,
-    study: space.study,
-    skills: space.skills,
-    ops: space.ops,
-    marks: space.marks,
-  }[next]
-  const result = await render()
-  if (id !== rev) return
-  content().innerHTML = stack(result)
-  window.scrollTo(0, top)
-  if (page === 'search') {
-    $('[name=q]').focus()
-    $('[name=q]').onkeydown = (ev) => {
-      if (ev.key === 'Enter') use(doSearch)
+  const root = content()
+  root.setAttribute('aria-busy','true')
+  if (reuse) root.inert = true
+  try {
+    if (!book) {
+      const view = next === 'auto' ? await space.auto() : box('', empty(
+        '创建第一本书','选择 TXT 或 Markdown 稿件，先核对分章，再导入。',
+        wrap(btn('自动开新书',()=>navigate('auto'),'primary','pen')+btn('导入原著', openUpload, '', 'upload')),
+      ))
+      if (id === rev) root.innerHTML = view
+      return
+    }
+    const related = Promise.resolve(graphRequest(next)).then(data=>({data}), error=>({error}))
+    const data = await bookSummary(next)
+    if (id !== rev) return
+    studioUI.load(data)
+    status = { ...data.status, jobs: data.jobs, budget: data.budget, bridge: data.bridge }
+    if (next !== 'overview') {
+      const fetched = await related
+      if (id !== rev) return
+      if (fetched.error) throw fetched.error
+      graph = fetched.data
+    }
+    const render = {
+      overview,
+      library,
+      reading: studioUI.reading,
+      desk: studioUI.desk,
+      search,
+      graph: characters,
+      timeline,
+      threads,
+      review,
+      canon:space.canon,
+      writing,
+      auto:space.auto,
+      models: space.models,
+      study: space.study,
+      skills: space.skills,
+      ops: space.ops,
+      marks: space.marks,
+    }[next]
+    const result = await render()
+    if (id !== rev) return
+    ui.release(root)
+    root.innerHTML = stack(result)
+    root.dataset.ready = 'yes'
+    root.removeAttribute('aria-busy')
+    root.inert = false
+    window.scrollTo(0, top)
+    if (page === 'search') {
+      $('[name=q]').focus()
+      const perf = data.performance
+      if (perf && perf.mode !== 'eco' && status.indexed > 0 && (!perf.model_loaded || !perf.cached)) {
+        // No query or text is sent. Search still works if this optional hint fails.
+        ask('canvas', {kind:'prepare_search'}).catch(() => {})
+      }
+      $('[name=q]').onkeydown = (ev) => {
+        if (ev.key === 'Enter' && !ev.isComposing) use(doSearch)
+      }
+    }
+    if (page === 'graph' && $('#person')) $('#person').onchange = (ev) => use(() => choose(ev.target.value))
+    if (['overview','library','desk','reading','ops','auto'].includes(page)) watch(id)
+    if (next === 'overview') {
+      const memory = $('#overview-memory')
+      const fetched = await related
+      if (id !== rev || !memory?.isConnected) return
+      memory.removeAttribute('aria-busy')
+      if (fetched.error) {
+        memory.innerHTML = box('故事记忆',err(fetched.error.message)+btn('重新读取',()=>navigate('overview',true),'small'))
+      } else {
+        graph = fetched.data
+        memory.innerHTML = overviewMemory()
+      }
+    }
+  } catch (error) {
+    if (id !== rev || error.name === 'AbortError') return
+    if (!reuse) root.innerHTML = box('未能读取',err(error.message)+btn('重试',()=>navigate(next,true),'small'))
+    else throw error
+  } finally {
+    if (id === rev) {
+      root.inert = false
+      root.removeAttribute('aria-busy')
     }
   }
-  if (page === 'graph' && $('#person')) $('#person').onchange = (ev) => use(() => choose(ev.target.value))
-  if (['overview', 'library', 'desk', 'reading', 'ops', 'auto'].includes(page)) watch(id)
 }
 async function refresh(msg) {
   dialog.close()
+  summaryCache = null
   books = (await ask('books')).books
   if (book && !books.some((b) => b.book === book)) books.push({ book })
   await navigate(page, true)
   if (msg) toast(msg)
 }
 function initials(g) {
+  if (g.ordered) return g.nodes
   const score = new Map(g.nodes.map((n) => [n, 0]))
   g.edges.forEach((r) => [r.subject, r.target].forEach((n) => score.set(n, score.get(n) + 1)))
   return [...score.keys()].sort((a, b) => score.get(b) - score.get(a))
@@ -667,6 +750,7 @@ function network(g, who = '', offset = 0) {
 }
 let groupOffset = 0
 function choose(name, offset = 0) {
+  relationOffset = 0
   center = name
   groupOffset = offset
   return navigate('graph')
@@ -720,15 +804,19 @@ async function overview() {
     wrap(jump('auto', '自动创作', 'primary', 'pen') + (s.source||s.latest ? btn('原文阅读',()=>directory(!!s.source),'','book'):'') + jump('canon', '全书动态记忆', 'bare', 'nodes')) +
     space.focusBar(s.focus)+
     '</div></section>'
+  return hero + studioUI.dashboard() +
+    '<div id="overview-memory" class="stack" aria-busy="true" role="region" aria-label="故事记忆">' +
+    '<div class="summary-wait" role="status">正在整理人物和伏笔…</div></div>'
+}
+function overviewMemory() {
+  const s = status
   const tiles = [
     ['已提取记忆', s.extract_ready??s.extracted, '章', 'scroll', 'timeline'],
-    ['人物档案', graph.nodes.length, '人', 'people', 'graph'],
-    ['待回收伏笔', openThreads().length, '条', 'thread', 'threads'],
+    ['人物档案', graph.node_count ?? graph.nodes.length, '人', 'people', 'graph'],
+    ['待回收伏笔', graph.pending ?? openThreads().length, '条', 'thread', 'threads'],
     ['原文段落', s.paragraphs, '段', 'db', 'library'],
   ]
   return (
-    hero +
-    studioUI.dashboard() +
     '<div class="stats">' +
     tiles
       .map(
@@ -910,19 +998,43 @@ function jobsHtml(jobs) {
 function watch(id, delay = 6000) {
   setTimeout(async () => {
     if (id !== rev) return
+    if (document.hidden || dialog.open) return watch(id, 12000)
     let next = 6000
     try {
-      if (page === 'auto') return await space.autoTick()
-      if (page === 'ops') return await space.tick()
+      if (page === 'auto') {
+        next = $('#book-run-list')?.dataset.active ? 6000 : 20000
+        return await space.autoTick()
+      }
+      if (page === 'ops') {
+        const busy = await space.tick()
+        next = busy ? 6000 : 20000
+        return
+      }
       const snapshot = await studioUI.update(() => id === rev)
       if (!snapshot || id !== rev || document.hidden || dialog.open) return
       const jobs = snapshot.jobs
       if (!jobs.some((j) => ['queued', 'running', 'pausing'].includes(j.status))) next = 20000
+      if (status.jobs === jobs) return
+      const changed = JSON.stringify(jobs) !== JSON.stringify(status.jobs)
+      const previous = status
+      status = { ...status, ...snapshot.status, jobs }
       if (page === 'library') {
-        const changed = JSON.stringify(jobs) !== JSON.stringify(status.jobs)
-        status = { ...status, ...snapshot.status, jobs }
-        $('#progress').innerHTML = progress()
-        if (changed) $('#jobs').innerHTML = jobsHtml(jobs)
+        const progressBar = $('#progress')
+        if (progressBar && (changed || previous.indexed !== status.indexed || previous.extracted !== status.extracted)) {
+          ui.release(progressBar)
+          progressBar.innerHTML = progress()
+        }
+        if (changed) {ui.release($('#jobs'));$('#jobs').innerHTML = jobsHtml(jobs)}
+      } else if (page === 'overview' && changed && jobs.some(j =>
+        !['running','queued','pausing'].includes(j.status) &&
+        !previous.jobs.some(old => old.id === j.id && old.status === j.status))) {
+        const memory = $('#overview-memory')
+        if (!memory || memory.hasAttribute('aria-busy')) return
+        const fresh = await graphRequest('overview')
+        if (id !== rev || !memory.isConnected) return
+        graph = fresh
+        ui.release(memory)
+        memory.innerHTML = overviewMemory()
       }
     } catch (error) {
       if (id === rev) toast(error.message, true)
@@ -1111,12 +1223,17 @@ function mark(str, q) {
         .join('<mark>' + e(q) + '</mark>')
     : e(str)
 }
+let readTurn = 0
+function startReading() {
+  const ticket = ++readTurn, owner = rev, wasOpen = dialog.open, previous = dialog.firstElementChild
+  return () => ticket === readTurn && rev === owner && wasOpen === dialog.open && previous === dialog.firstElementChild
+}
 async function directory(origin,chapter=1,back=null,query='') {
-  const size=24, owner=book
+  const size=24, current=startReading()
   const immersive=dialog.open&&dialog.classList.contains('immersive')
   const offset=Math.floor((chapter-1)/size)*size
   const d=await ask('canvas',{kind:'directory',origin,limit:size,offset,query})
-  if(book!==owner)return
+  if(!current())return
   const go=n=>reader({origin,chapter:n})
   const find=()=>{ui.insights.remember('toc-q');return directory(origin,1,back,input('toc-q'))}
   const list=d.items.map(x=>btn(x.title,()=>go(x.n),'bare small'+(back&&back.chapter===x.n&&back.origin===origin?' current':''))).join('')
@@ -1136,9 +1253,11 @@ async function directory(origin,chapter=1,back=null,query='') {
   $('[name=toc-q]',dialog).onkeydown=ev=>{if(ev.key==='Enter'&&!ev.isComposing)use(find)}
 }
 async function reader(r) {
+  const current=startReading()
   const immersive=dialog.open&&dialog.classList.contains('immersive')
   const c = await ask('chapter', { origin: r.origin, chapter: r.chapter }),
     max = c.origin ? status.source : status.latest
+  if (!current()) return
   const anchor = c.anchors?.find(a => r.anchorId ? a.id === r.anchorId : r.quote && a.quote === r.quote)
   const stale = !!r.anchorId && (!anchor || anchor.quote !== r.quote || (r.revision != null && c.revision !== r.revision))
   const spans = new Map((!stale && anchor?.status === 'unique' ? anchor.spans : []).map(s => [s.pos, s]))
@@ -1291,6 +1410,7 @@ async function doSearch() {
   try {
     result = await ask('recall', args)
   } catch (error) {
+    if (!hits.isConnected || hits.dataset.idSearch !== stamp) return
     hits.textContent = ''
     throw error
   }
@@ -1408,7 +1528,7 @@ async function edit(r) {
 }
 let cutoff = null
 async function characters() {
-  const g = cutoff ? await ask('graph', cutoff) : graph
+  const g = graph
   const names = initials(g),
     name = names.includes(center) ? center : names[0],
     p = g.people[name]
@@ -1419,11 +1539,14 @@ async function characters() {
       cutoff
         ? btn('取消回溯', () => {
             cutoff = null
+            relationOffset = groupOffset = 0
             return navigate('graph')
           })
         : jump('library', '提取记忆'),
     )
-  const relations = g.edges.filter((x) => x.subject === name || x.target === name)
+  const relations = g.relations || {items:g.edges.filter(x=>x.subject===name||x.target===name).flatMap(x=>x.history),total:0}
+  const moveRelations = n => { relationOffset=(n-1)*12;return navigate('graph',true) }
+  const entities = g.entity_counts || Object.fromEntries(Object.entries(g.entities||{}).map(([k,v])=>[k,v.length]))
   return (
     box(
       '',
@@ -1436,6 +1559,7 @@ async function characters() {
           btn(
             '回溯',
             () => {
+              relationOffset = groupOffset = 0
               cutoff = num('until', app)
                 ? {
                     origin: input('scope', app) === 'source',
@@ -1453,6 +1577,7 @@ async function characters() {
           (cutoff
             ? btn('最新', () => {
                 cutoff = null
+                relationOffset = groupOffset = 0
                 return navigate('graph')
               })
             : '') +
@@ -1464,13 +1589,13 @@ async function characters() {
       box(
         '关系图谱',
         network(g, name, groupOffset),
-        hint(names.length + ' 人 · ' + g.edges.length + ' 条关系'),
+        hint(names.length + ' 人 · ' + (g.edge_count ?? g.edges.length) + ' 条关系'),
         'nodes',
       ) +
         box(
           '关系变迁',
-          relations.map((edge) => edge.history.map((x) => fact(x)).join('')).join('') ||
-            hint('当前角色暂无关系记录。'),
+          (relations.items.map(x=>fact(x)).join('') || hint('当前角色暂无关系记录。')) +
+            (relations.total>12 ? pageJump(1+Math.floor(relations.offset/12),Math.ceil(relations.total/12),moveRelations) : ''),
         ),
     ) +
     stack(
@@ -1510,20 +1635,19 @@ async function characters() {
     '</div>' +
     box(
       '实体档案',
-      Object.entries(g.entities)
-        .map(
-          ([kind, rs]) =>
-            '<details><summary>' +
-            e(kind) +
-            ' · ' +
-            rs.length +
-            '</summary>' +
-            rs.map((x) => fact(x)).join('') +
-            '</details>',
-        )
-        .join('') || hint('尚无地点、势力、物品或世界观记录。'),
+      wrap(Object.entries(entities).map(([kind,n])=>
+        btn(kind+' · '+fmt(n),()=>entityPage(kind),'small','book')).join('')) ||
+        hint('尚无地点、势力、物品或世界观记录。'),
     )
   )
+}
+async function entityPage(kind,pageNumber=1) {
+  const limit = 12
+  const d = await ask('graph',{...cutoff,mode:'entities',query:kind,limit,offset:(pageNumber-1)*limit})
+  modal(kind+' · '+fmt(d.total),stack(
+    d.items.map(x=>fact(x)).join('') +
+    (d.total>limit ? pageJump(1+Math.floor(d.offset/limit),Math.ceil(d.total/limit),n=>entityPage(kind,n)) : '')
+  ),true)
 }
 async function timeline() {
   const limit = 16
@@ -1568,14 +1692,18 @@ async function timeline() {
 }
 function threads() {
   const tabs = ['全部', '已埋设', '发展中', '已逾期', '已回收']
-  const items = graph.threads.filter((t) => !threadFilter || t.status === threadFilter)
+  const items = graph.items ?? graph.threads.filter(t=>!threadFilter || t.status===threadFilter)
+  const move = n => { threadOffset=(n-1)*12;return navigate('threads') }
+  const count = (s,i) => graph.counts ? (i ? graph.counts[s]||0 : graph.all) :
+    graph.threads.filter(t=>!i||t.status===s).length
   return (
     '<div class="tabs">' +
     tabs
       .map((s, i) =>
         btn(
-          s + ' ' + graph.threads.filter((t) => !i || t.status === s).length,
+          s + ' ' + count(s,i),
           () => {
+            threadOffset = 0
             threadFilter = i ? s : ''
             return navigate('threads')
           },
@@ -1601,7 +1729,8 @@ function threads() {
           'thread',
         ),
       )
-      .join('') || empty('尚无此类伏笔', '可在原文阅读时补录伏笔、发展与回收。'))
+      .join('') || empty('尚无此类伏笔', '可在原文阅读时补录伏笔、发展与回收。')) +
+    (graph.total>12 ? pageJump(1+Math.floor(graph.offset/12),Math.ceil(graph.total/12),move) : '')
   )
 }
 let reviewKind='pending',reviewOffset=0
@@ -1617,7 +1746,10 @@ async function review() {
     box(
       '身份与线索',
       graph.ambiguous.map((a) => err(a.name + ' 可能是 ' + a.candidates.join('、'))).join('') +
-        (graph.flags.map((x) => row(err(x.reason) + fact(x.fact))).join('') || hint(graph.identity_pending?'另有身份候选需要核实，请查看消歧证据。':'暂无待辨认的记忆。')),
+        ((graph.items??graph.flags).map((x) => row(err(x.reason) + fact(x.fact))).join('') || hint(graph.identity_pending?'另有身份候选需要核实，请查看消歧证据。':'暂无待辨认的记忆。')) +
+        (graph.total>10 ? pageJump(1+Math.floor(graph.offset/10),Math.ceil(graph.total/10),n=>{
+          flagOffset=(n-1)*10;return navigate('review',true)
+        }) : ''),
       wrap(chip('待消歧 '+(graph.identity_pending||0)+' 对')+btn('人物与实体消歧',()=>ui.insights.identities(),'small','people')),
       'people',
     ) +

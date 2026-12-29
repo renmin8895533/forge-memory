@@ -390,7 +390,7 @@ def build(rows, source_count, latest_n):
     )
 
 
-def state(db, book, *, until=None, origin=None):
+def state(db, book, *, until=None, origin=None, frame=None):
     source, last = db.execute(
         """SELECT count(*) FILTER(WHERE origin), count(*) FILTER(WHERE NOT origin)
                              FROM fm_chapter WHERE book=%s""",
@@ -405,9 +405,12 @@ def state(db, book, *, until=None, origin=None):
     items=list(history(db,book,until=until,origin=origin))
     if not items:return build([],source,last)
     import canon
-    data=canon.rows(db,book,source,resolve=False)
-    data.extend(dict(x,n=x["chapter"],lane="",pos=x.get("pos")) for x in items if not x["origin"])
-    result=entity.resolve(db,book,source,data)
+    if frame is not None and not last and frame["cut"] == source:
+        result = frame["solution"]
+    else:
+        data=canon.rows(db,book,source,resolve=False)
+        data.extend(dict(x,n=x["chapter"],lane="",pos=x.get("pos")) for x in items if not x["origin"])
+        result=entity.resolve(db,book,source,data)
     state=build(entity.apply(items,result,graph=True),source,last)
     for name,person in state['people'].items():
         p=result['index'].get(('人物',name))

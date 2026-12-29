@@ -148,8 +148,8 @@ def start(db, book, q):
 def status(db, book, job=""):
     # One pass for the whole book. A partial continuation must exclude later chapters.
     counts = db.execute(
-        """select n,sum(length(regexp_replace(body,'[[:space:]]','','g'))) over(order by n)
-           from fm_chapter where book=%s and origin order by n""",
+        """select n,sum(coalesce(sz.compact,length(regexp_replace(body,'[[:space:]]','','g')))) over(order by n)
+           from fm_chapter c left join fm_text_size sz on sz.chapter=c.id where book=%s and origin order by n""",
         (book,),
     ).fetchall()
     maximum, existing = counts[-1] if counts else (0, 0)

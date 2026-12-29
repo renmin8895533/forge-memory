@@ -62,10 +62,12 @@ export function studio(ui) {
     needle = ''
     nextChapter = jumpTo = historyPage = 0
   }
+  let loadedAt = 0
   function load(value) {
     if (!report && value.map.preface) at = 1 + value.map.preface
     report = value
-    if (!last) last = JSON.stringify(value.jobs.map((j) => [j.id, j.status]))
+    loadedAt = performance.now()
+    last = JSON.stringify(value.jobs.map((j) => [j.id, j.status]))
   }
   const offset = () => Number(report?.map?.preface || 0)
   const ordinal = (n) => Number(n) + offset()
@@ -217,20 +219,41 @@ export function studio(ui) {
     )
   }
   async function update(current) {
-    if (!current() || document.hidden || dialog.open) return
+    const visible = () => current() && !document.hidden && !dialog.open
+    if (!visible()) return
+    // Idle tabs only need a job probe. Periodically pick up edits from other devices.
+    if (report && !report.jobs.some(active) && performance.now() - loadedAt < 60000) {
+      const probe = await ask('jobs')
+      if (!visible()) return
+      if (JSON.stringify(report.jobs) === JSON.stringify(probe.jobs)) return report
+    }
     const value = await ask('library')
-    if (!current() || dialog.open) return
-    const now = JSON.stringify(value.jobs.map((j) => [j.id, j.status]))
-    const changed = last !== now
+    if (!visible()) return
+    const before = last
+    const jobsChanged = JSON.stringify(report?.jobs) !== JSON.stringify(value.jobs)
+    const prior = report && metrics()
     load(value)
-    if ($('#all-progress')) $('#all-progress').innerHTML = metrics()
+    const progress = $('#all-progress')
+    if (progress && prior !== metrics()) {
+      ui.release(progress)
+      progress.innerHTML = metrics()
+    }
     const counts = $('#progress-count')
-    if (counts) counts.textContent = notice()
-    if (changed) {
-      last = now
-      if ($('#live-jobs')) $('#live-jobs').innerHTML = jobsHtml(value.jobs.slice(0, 5))
-      if ($('#versions')) $('#versions').innerHTML = await versions()
-      if (current()) toast('后台任务已更新')
+    if (counts && counts.textContent !== notice()) counts.textContent = notice()
+    const live = $('#live-jobs')
+    if (jobsChanged && live && !live.contains(document.activeElement)) {
+      ui.release(live)
+      live.innerHTML = jobsHtml(value.jobs.slice(0,5))
+    }
+    if (before !== last) {
+      const element = $('#versions')
+      if (element) {
+        const markup = await versions()
+        if (!visible() || !element.isConnected) return
+        ui.release(element)
+        element.innerHTML = markup
+      }
+      if (visible()) toast('后台任务已更新')
     }
     return value
   }

@@ -90,7 +90,7 @@ def system(db, key, default):
     return row[0] if row else default
 
 
-def ops(db, book, offset=0):
+def ops(db, book, offset=0, *, queue_only=False):
     queue = [
         dict(
             id=i,
@@ -102,13 +102,15 @@ def ops(db, book, offset=0):
             due=due.isoformat() if due else None,
             priority=p,
             error=e,
-            params=options, elapsed_seconds=max(0, int(elapsed)),
+            params=options, changed=changed.isoformat(), elapsed_seconds=max(0, int(elapsed)),
         )
-        for i, b, k, s, d, t, due, p, e, options, elapsed in db.execute("""SELECT id,book,kind,status,done,total,due,priority,error,
+        for i, b, k, s, d, t, due, p, e, options, elapsed, changed in db.execute("""SELECT id,book,kind,status,done,total,due,priority,error,
        jsonb_strip_nulls(jsonb_build_object('task',params->'task','reread',params->'reread','parallel',params->'parallel','pack',params->'pack','gate',params->'gate','split_calls',params->'split_calls','last_split',params->'last_split')),
-       extract(epoch from (case when status in ('running','queued','pausing') then now() else changed end)-created) FROM fm_job
+       extract(epoch from (case when status in ('running','queued','pausing') then now() else changed end)-created),changed FROM fm_job
        ORDER BY (status in ('running','queued','pausing')) DESC,changed DESC limit 50""")
     ]
+    if queue_only:
+        return dict(queue=queue)
     page_size=10
     rows=db.execute("""SELECT book,chapter,model,count(*),count(*) filter(where outcome='failed'),
         sum(coalesce(input_tokens,0)+coalesce(output_tokens,0)),count(*) filter(where amount is null),sum(amount),
@@ -236,7 +238,7 @@ def dispatch(db, book, q):
         if k == "exams":
             return novel.exams(db, book, q.key)
         if k == "ops":
-            return ops(db, book, q.offset)
+            return ops(db, book, q.offset, queue_only=q.mode == "queue")
         if k == "skills":
             return dict(items=skills(db))
         if k == "epub":

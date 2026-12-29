@@ -1,8 +1,6 @@
 """Closed-book evidence, narrative and accounting regressions, using synthetic text."""
 import os
 import unittest
-from unittest.mock import patch
-from types import SimpleNamespace
 import archive_pg as pg
 import canon
 import citations

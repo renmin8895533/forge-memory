@@ -553,14 +553,17 @@ export function production(ui) {
   }
   const cards = (d) =>
     d.items.map(card).join('') || hint('启动后可在这里看总纲和成稿。关闭页面后任务仍在 N100 上继续。')
-  let refreshing = false
+  let refreshing = false, version = null
   async function tick(force = false) {
     const el = $('#book-run-list', app)
-    if (!el || (!force && (refreshing || !el.dataset.active || el.contains(document.activeElement)))) return
+    if (!el || (!force && (refreshing || el.contains(document.activeElement)))) return
     refreshing = true
     try {
       const d = await ask('canvas', { kind: 'auto' })
-      if (!el.isConnected) return
+      if (!el.isConnected || (!force && (document.hidden || dialog.open || el.contains(document.activeElement)))) return
+      const nextVersion = JSON.stringify(d.items)
+      if (!force && version === nextVersion) return
+      version = nextVersion
       release(el)
       el.innerHTML = cards(d)
       el.dataset.active = d.items.some((j) => ['running', 'queued', 'pausing'].includes(j.status))
@@ -572,6 +575,7 @@ export function production(ui) {
   }
   async function auto() {
     const d = await ask('canvas', { kind: 'auto' })
+    version = JSON.stringify(d.items)
     const launch = () => {
       const mode = $('[name=book-mode]:checked', app).value,
         goal = get('auto-goal'),

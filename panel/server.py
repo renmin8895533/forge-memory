@@ -14,7 +14,8 @@ from urllib.parse import urlsplit
 
 import httpx
 from fastapi import FastAPI, Request
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi.responses import FileResponse, JSONResponse, Response
+from starlette.middleware.gzip import GZipMiddleware
 
 ROOT = Path(__file__).resolve().parent
 COOKIE = "__Secure-forge-session"
@@ -132,6 +133,9 @@ async def lifespan(app):
 app = FastAPI(lifespan=lifespan, docs_url=None, openapi_url=None, redoc_url=None, redirect_slashes=False)
 
 
+app.add_middleware(GZipMiddleware, minimum_size=1200, compresslevel=4)
+
+
 @app.middleware("http")
 async def guard(req: Request, call_next):
     access = app.state.access
@@ -150,7 +154,10 @@ async def guard(req: Request, call_next):
         {
             "Content-Security-Policy": "default-src 'none'; script-src 'self'; style-src 'self'; "
             "img-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'",
-            "Cache-Control": "private, no-store",
+            "Cache-Control": ("private, no-cache, must-revalidate"
+                              if req.method == "GET" and req.url.path.removeprefix(PREFIX) in STATIC
+                              and req.url.path != PREFIX and response.status_code in (200, 304)
+                              else "private, no-store"),
             "Referrer-Policy": "no-referrer",
             "X-Frame-Options": "DENY",
             "X-Content-Type-Options": "nosniff",
@@ -172,7 +179,14 @@ async def asset(name: str, request: Request):
         s = app.state.access.authenticate(request)
         return {"csrf": s.csrf if s else ""}
     if name in STATIC:
-        return FileResponse(ROOT / STATIC[name])
+        path = ROOT / STATIC[name]
+        stat = path.stat()
+        asset_response = FileResponse(path, stat_result=stat)
+        tag = asset_response.headers["etag"]
+        supplied = request.headers.get("if-none-match", "")
+        if any(v.strip().removeprefix("W/") == tag for v in supplied.split(",")):
+            return Response(status_code=304, headers={"ETag": tag, "Vary": "Accept-Encoding"})
+        return asset_response
     return error(404, "页面不存在")
 
 
@@ -215,6 +229,8 @@ async def post(name: str, request: Request):
         if response.status_code in (404, 409, 422):
             return error(response.status_code, str(response.json().get("detail", "操作未完成"))[:620])
         if response.is_success:
+            if response.headers.get("content-type", "").split(";")[0].strip() == "application/json":
+                return Response(response.content, media_type="application/json")
             return JSONResponse(response.json())
     except (httpx.HTTPError, ValueError):
         pass

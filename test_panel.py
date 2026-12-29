@@ -35,6 +35,18 @@ class PanelTests(unittest.TestCase):
             "/forge/" + path, headers=self.headers, json=payload or {"book": "书", "action": "status"}
         )
 
+    def test_revalidate_assets_only(self):
+        asset = self.client.get("/forge/app.js", headers={"Accept-Encoding":"gzip"})
+        self.assertEqual(asset.headers["content-encoding"], "gzip")
+        self.assertIn("must-revalidate", asset.headers["cache-control"])
+        etag = asset.headers["etag"]
+        cached = self.client.get("/forge/app.js", headers={"If-None-Match": "W/"+etag})
+        self.assertEqual((cached.status_code, cached.content), (304,b""))
+        for path in ("", "session"):
+            self.assertIn("no-store", self.client.get("/forge/"+path).headers["cache-control"])
+        self.login()
+        self.assertIn("no-store", self.post().headers["cache-control"])
+
     def login(self):
         r = self.post("login", {"code": self.key})
         self.assertEqual(r.status_code, 200)

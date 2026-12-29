@@ -32,6 +32,9 @@ def init(db):
       id bigserial PRIMARY KEY, chapter bigint REFERENCES fm_chapter ON DELETE CASCADE,
       pos integer NOT NULL, body text NOT NULL, size integer NOT NULL,
       embedding halfvec(1024), UNIQUE(chapter,pos));
+    CREATE TABLE IF NOT EXISTS fm_text_size(
+      chapter bigint PRIMARY KEY REFERENCES fm_chapter(id) ON DELETE CASCADE,
+      chars int NOT NULL, compact int NOT NULL, paragraphs int NOT NULL, terms bigint NOT NULL);
     CREATE TABLE IF NOT EXISTS fm_word(
       term text, para bigint REFERENCES fm_para ON DELETE CASCADE,
       freq integer NOT NULL, PRIMARY KEY(term,para));
@@ -51,6 +54,7 @@ def init(db):
     import hub
     import lore
     import model_router
+    fill_sizes(db)
     import reading
     import writing
 
@@ -62,6 +66,18 @@ def init(db):
     entity.init(db)
     import evolution
     evolution.init(db)
+
+
+def fill_sizes(db):
+    """Backfill immutable chapter statistics once, including after an older restore."""
+    db.execute("""insert into fm_text_size(chapter,chars,compact,paragraphs,terms)
+      select c.id,length(c.body),length(regexp_replace(c.body,'[[:space:]]','','g')),
+             s.paragraphs,s.terms
+        from (select id,body from fm_chapter c
+              where not exists (select from fm_text_size where chapter=c.id)) c
+        cross join lateral (select count(*) as paragraphs,coalesce(sum(size),0) as terms
+                            from fm_para where chapter=c.id) s
+      on conflict do nothing""")
 
 
 def latest(db, book):
@@ -111,6 +127,7 @@ def save(db, book, n, text, origin=False):
         "INSERT INTO fm_chapter(book,origin,n,body,compact_digest) VALUES(%s,%s,%s,%s,%s) RETURNING id",
         (book, origin, n, text, digest),
     ).fetchone()[0]
+    term_count = 0
     parts = [
         part
         for line in text.splitlines()
@@ -125,6 +142,7 @@ def save(db, book, n, text, origin=False):
             sizes = [sum(terms.values()) for terms in counts]
         else:
             sizes = [size for size, _ in native]
+        term_count += sum(sizes)
         inserted = db.execute(
             """INSERT INTO fm_para(chapter,pos,body,size)
                SELECT %s, ord + %s, body, size
@@ -142,6 +160,9 @@ def save(db, book, n, text, origin=False):
                 else:
                     for word, freq in counts[idx].items():
                         copy.write_row((word, pid, freq))
+    db.execute("""insert into fm_text_size(chapter,chars,compact,paragraphs,terms)
+        select id,length(body),length(regexp_replace(body,'[[:space:]]','','g')),%s,%s
+        from fm_chapter where id=%s""", (len(parts), term_count, cid))
     return cid
 
 
@@ -218,13 +239,14 @@ def sync(db, book, progress=None, *, continuation=None):
 def status(db, book):
     source, latest_n, chars, extracted, total, ready = db.execute(
         """
-      WITH ch AS MATERIALIZED (SELECT id,origin,n,length(body) AS chars,facts IS NOT NULL AS known
-                              FROM fm_chapter WHERE book=%s),
-      index_counts AS (SELECT count(*) AS total,count(*) FILTER (WHERE embedding IS NOT NULL) AS ready
-                       FROM ch JOIN fm_para ON ch.id=chapter)
+      WITH ch AS MATERIALIZED (SELECT id,origin,n,coalesce(sz.chars,length(body)) AS chars,facts IS NOT NULL AS known,
+          coalesce(sz.paragraphs,(select count(*) from fm_para where chapter=c.id)) AS paragraphs
+                              FROM fm_chapter c LEFT JOIN fm_text_size sz ON sz.chapter=c.id WHERE book=%s),
+      index_counts AS (SELECT coalesce(sum(paragraphs),0)::bigint AS total FROM ch),
+      missing AS (SELECT count(*) AS n FROM ch JOIN fm_para p ON ch.id=p.chapter WHERE p.embedding IS NULL)
       SELECT count(*) FILTER (WHERE origin),coalesce(max(n) FILTER (WHERE NOT origin),0),
              coalesce(sum(chars),0),count(*) FILTER (WHERE known),
-             (SELECT total FROM index_counts),(SELECT ready FROM index_counts)
+             (SELECT total FROM index_counts),(SELECT total FROM index_counts)-(SELECT n FROM missing)
       FROM ch""",
         (book,),
     ).fetchone()
@@ -263,7 +285,7 @@ def catalogue(db):
         dict(book=book, source=source, latest=latest_n, characters=chars)
         for book, source, latest_n, chars in db.execute("""
           SELECT book,count(*) FILTER(WHERE origin),coalesce(max(n) FILTER(WHERE NOT origin),0),
-                 sum(length(body)) FROM fm_chapter GROUP BY book ORDER BY book""")
+                 sum(coalesce(sz.chars,length(body))) FROM fm_chapter c LEFT JOIN fm_text_size sz ON sz.chapter=c.id GROUP BY book ORDER BY book""")
     ]
 
 
@@ -374,12 +396,17 @@ def recall(
     # prepared plan can turn the posting-list join into a full scan on long books.
     lexical = db.execute(
         """
-      WITH corpus AS MATERIALIZED (
-        SELECT p.id,p.size FROM fm_para p JOIN fm_chapter c ON c.id=p.chapter
+      WITH chapters AS MATERIALIZED (
+        SELECT c.id,coalesce(sz.paragraphs,(select count(*) from fm_para where chapter=c.id)) AS paragraphs,
+               coalesce(sz.terms,(select sum(size) from fm_para where chapter=c.id),0) AS terms
+        FROM fm_chapter c LEFT JOIN fm_text_size sz ON sz.chapter=c.id
         WHERE book=%s AND origin=coalesce(%s::boolean,origin) AND n BETWEEN %s AND %s
-      ), stats AS MATERIALIZED (SELECT count(*) AS total,greatest(avg(size),1) AS av FROM corpus),
-      matches AS (SELECT id,size,freq,count(*) OVER (PARTITION BY term) AS df
-        FROM corpus JOIN fm_word ON para=id WHERE term=ANY(%s))
+      ), stats AS MATERIALIZED (
+        SELECT sum(paragraphs)::bigint AS total,greatest(sum(terms)/nullif(sum(paragraphs),0),1) AS av
+        FROM chapters
+      ), matches AS (SELECT p.id,p.size,w.freq,count(*) OVER (PARTITION BY w.term) AS df
+        FROM fm_word w JOIN fm_para p ON p.id=w.para JOIN chapters c ON c.id=p.chapter
+        WHERE w.term=ANY(%s))
       SELECT id FROM matches CROSS JOIN stats GROUP BY id
       ORDER BY sum(ln(1+(total-df+0.5)/(df+0.5))*freq*2.2/
                     (freq+1.2*(0.25+0.75*size/av))) DESC,id LIMIT 60
@@ -390,11 +417,14 @@ def recall(
     # An exact name or sentence is useful even when it is a single CJK character.
     exact = []
     if len(query) <= 480:
+        # Han-only queries have no case variants. Keep the existing locale-aware
+        # comparison for mixed scripts, names in Latin letters and punctuation.
+        match = ("strpos(p.body,%s)>0" if re.fullmatch(r"[\u3400-\u9fff]+", query)
+                 else "strpos(lower(p.body),lower(%s))>0")
         exact = db.execute(
             """SELECT p.id FROM fm_para p JOIN fm_chapter c ON c.id=p.chapter
             WHERE book=%s AND origin=coalesce(%s::boolean,origin) AND n BETWEEN %s AND %s
-            AND strpos(lower(p.body),lower(%s))>0
-            ORDER BY length(p.body),p.id LIMIT 60""",
+            AND """ + match + " ORDER BY length(p.body),p.id LIMIT 60",
             (*scope, query),
             prepare=False,
         ).fetchall()

@@ -29,13 +29,15 @@ import speed
 import story
 import writing
 
-VERSION = "2.1.0"
+VERSION = "2.1.1"
 
 
 @asynccontextmanager
 async def lifespan(app):
     if len(os.environ.get("FORGE_TOKEN", "")) < 32:
         raise RuntimeError("FORGE_TOKEN requires at least 32 characters")
+    import readviews
+    readviews.clear()
     with pg.connect() as db:
         pg.init(db)
         speed.init(db)
@@ -250,7 +252,15 @@ def handle(req: Request):
     book = req.book.strip()
     if "\\u0000" in req.model_dump_json() or not book or (req.end and req.end < req.start):
         raise ValueError("书名、章号或文本无效")
+    if a == "canvas" and req.kind == "prepare_search":
+        return {"started": speed.prepare_search(book)}
     with pg.connect() as db:
+        if (a == "canvas" and req.kind in ("entity", "canon")
+                and not (req.key or req.end or req.fact or req.text) and req.mode != "viewpoint"):
+            import readviews
+            frame = readviews.snapshot(db, book)
+            module = readviews.entity if req.kind == "entity" else readviews.canon
+            return module.dashboard(db, book, req, frame=frame)
         if a in ("canvas", "notebook", "create_task"):
             return hub.dispatch(db, book, req)
         if a == "books":
@@ -353,7 +363,12 @@ def handle(req: Request):
         if a == "graph":
             if req.end is not None and req.origin is None:
                 raise ValueError("按章回溯需要指定原著或续作")
-            return lore.state(db, book, origin=req.origin, until=req.end)
+            import readviews
+            if req.end is not None or req.origin is not None:
+                data = lore.state(db, book, origin=req.origin, until=req.end)
+            else:
+                data = readviews.snapshot(db, book, graph=True)["graph"]
+            return readviews.present(data, req)
         if a == "timeline":
             return lore.timeline(db, book, req.query, req.kind, req.origin, req.offset, req.limit)
         if a == "review_queue":

@@ -5,6 +5,7 @@ from hashlib import sha256
 from itertools import combinations
 import json
 import re
+from functools import lru_cache
 
 from psycopg.types.json import Jsonb
 
@@ -86,6 +87,15 @@ def unsafe_address(text):
     return UNCERTAIN.search(text) or SPECIAL.search(text) or ADDRESS_RISK.search(text)
 
 
+@lru_cache(maxsize=3072)
+def _pattern(expr):
+    return re.compile(expr)
+
+
+def _matches(expr, text):
+    return _pattern(expr).search(text)
+
+
 def address_cue(person, title, text):
     """Only certify a speaker hand-off or an explicit name disclosure."""
     if min(len(person), len(title)) < 2 or person == title:
@@ -94,33 +104,37 @@ def address_cue(person, title, text):
     if person not in s or title not in s.replace(person, ""):
         return ""
     a, b = map(re.escape, (person, title))
+    # Test mandatory literal fragments before compiling a name-specific regex.
     # A question about a former office holder can identify that person
     # without implying that they still hold the office.
-    if (not unsafe_address(s.replace("上一任", ""))
-            and re.search(r"[“「]" + a + r"[？?](?:谁|是谁|哪位)[？?][”」][^“”「」]{0,20}[“「](?:上一任)?[^“”「」。，]{1,10}，也就是(?:大家口中说的|人们所说的)?" + b + r"[。”」]", s)):
+    if ("，也就是" in s and not unsafe_address(s.replace("上一任", ""))
+            and _matches(r"[“「]" + a + r"[？?](?:谁|是谁|哪位)[？?][”」][^“”「」]{0,20}[“「](?:上一任)?[^“”「」。，]{1,10}，也就是(?:大家口中说的|人们所说的)?" + b + r"[。”」]", s)):
         return "问名后明确指认"
     if unsafe_address(text):
         return ""
-    if re.search(a + r"(?:就是|是)" + b + r"的(?:名字|本名|全名|真名)[。！；”」]?$", s):
+    if "是" + title + "的" in s and _matches(a + r"(?:就是|是)" + b + r"的(?:名字|本名|全名|真名)[。！；”」]?$", s):
         return "原文点明姓名"
-    if (re.search(a + r"[，,](?:也就是|即|又称)?代号[“「]?" + b + r"(?=的|[」”。，、！？；]|$)", s)
-            or re.search(r"这位是" + a + r"[，,](?:就是)?(?:我|他|她)[^。，！？“”「」]{0,16}提到过的那位[……，,]*代号" + b + r"(?=[”」。，！]|$)", s)):
+    if "代号" in s and (_matches(a + r"[，,](?:也就是|即|又称)?代号[“「]?" + b + r"(?=的|[」”。，、！？；]|$)", s)
+            or _matches(r"这位是" + a + r"[，,](?:就是)?(?:我|他|她)[^。，！？“”「」]{0,16}提到过的那位[……，,]*代号" + b + r"(?=[”」。，！]|$)", s)):
         return "原文明确代号"
-    if re.search(r"[“「]哪个" + b + r"[？?][^“”「」]{0,24}" + a + r"(?:吧|吗)?[？?][”」][“「]正是(?:您的朋友|你说的)?" + a + r"[！。!」”]", s):
+    if "哪个" in s and _matches(r"[“「]哪个" + b + r"[？?][^“”「」]{0,24}" + a + r"(?:吧|吗)?[？?][”」][“「]正是(?:您的朋友|你说的)?" + a + r"[！。!」”]", s):
         return "追问后明确指认"
     nickname = title in (person[-1] * 2, "阿"+person[-1], "小"+person[0], "老"+person[0], person[-2:])
-    if nickname and re.search(r"看向" + a + r"的(?:眼神|目光)[^“”「」。！？]{0,18}[：:][“「]" + b + r"[，！,！]", s):
+    if nickname and "看向" in s and _matches(r"看向" + a + r"的(?:眼神|目光)[^“”「」。！？]{0,18}[：:][“「]" + b + r"[，！,！]", s):
         return "具名指向后呼唤乳名"
-    if re.search(r"指了指(?:对面的|身边的)?" + a + r"[：:][“「](?:你|您)?听听" + b + r"怎么说", s):
+    if "指了指" in s and _matches(r"指了指(?:对面的|身边的)?" + a + r"[：:][“「](?:你|您)?听听" + b + r"怎么说", s):
         return "当面指认"
-    if re.search(a + r"[^“”「」。！？]{1,24}[：:][“「]我(?:就是|叫)" + b + r"[，！,。!]", s):
+    if ("我就是" in s or "我叫" in s) and _matches(a + r"[^“”「」。！？]{1,24}[：:][“「]我(?:就是|叫)" + b + r"[，！,。!]", s):
         return "本场自报称呼"
-    if re.search(b + r"[^“”「」。！？]{0,34}。他(?:坚持着|径直)?[^“”「」。！？]{0,20}(?:拱了拱手|行礼)[：:][“「][^“”「」]{0,22}我叫" + a + r"[，！,。!]", s):
+    if "我叫" in s and _matches(b + r"[^“”「」。！？]{0,34}。他(?:坚持着|径直)?[^“”「」。！？]{0,20}(?:拱了拱手|行礼)[：:][“「][^“”「」]{0,22}我叫" + a + r"[，！,。!]", s):
         return "本场自报姓名"
-    if (re.search(a + r"[，,]?(?:也就是|又名|本名(?:是|叫)?|人称|被称为|外号(?:是|叫)?|又称|幼名|小名(?:叫)?)[「“]?(?:代号)?" + b + r"(?=[」”。，、！？；\s]|$)", s)
-            or re.search(b + r"(?:的信息[。；，](?:发现|得知)(?:他|她)?|[，,])?(?:全名|本名|真名)(?:是|叫|为)?[“「]?" + a + r"(?=[」”。，、！？；]|$)", s)):
+    if re.search("也就是|又名|本名|人称|被称为|外号|又称|幼名|小名|全名|真名", s) and (
+            _matches(a + r"[，,]?(?:也就是|又名|本名(?:是|叫)?|人称|被称为|外号(?:是|叫)?|又称|幼名|小名(?:叫)?)[「“]?(?:代号)?" + b + r"(?=[」”。，、！？；\s]|$)", s)
+            or _matches(b + r"(?:的信息[。；，](?:发现|得知)(?:他|她)?|[，,])?(?:全名|本名|真名)(?:是|叫|为)?[“「]?" + a + r"(?=[」”。，、！？；]|$)", s)):
         return "原文点明姓名"
-    if re.search(a + r"(?:的|身旁|旁边|身边|背后|身后|身前|一旁|对面|叫住|抢着|让|替|帮|打断|示意|看着|望着|旁的)", s):
+    if "“" not in s and "「" not in s:
+        return ""
+    if _matches(a + r"(?:的|身旁|旁边|身边|背后|身后|身前|一旁|对面|叫住|抢着|让|替|帮|打断|示意|看着|望着|旁的)", s):
         return ""
     occupation = OCCUPATION.fullmatch(title)
     if occupation and not (person.startswith(occupation[1]) or person in ("老"+occupation[1], "小"+occupation[1])):
@@ -132,16 +146,17 @@ def address_cue(person, title, text):
     call = r"[“「]" + b + r"[，,！!？?：:。][^“”「」]{0,80}[”」]"
     reply = r"[“「][^“”「」]{1,80}[”」][，,]?" + a
     if (re.fullmatch(r"(?:宫司|院长|掌柜|管家|司祭|长老|大长老|祭司|堂主|馆长|组长|局长|队长)", title)
-            and re.search(r"[“「]" + a + r"[，,！!？?][^“”「」]{0,60}[”」][“「][^“”「」]{1,48}[”」]" + b + r"(?:望向|答道|问道|应声|转身|回头|抬头)", s)):
+            and _matches(r"[“「]" + a + r"[，,！!？?][^“”「」]{0,60}[”」][“「][^“”「」]{1,48}[”」]" + b + r"(?:望向|答道|问道|应声|转身|回头|抬头)", s)):
         return "呼名后职衔应答"
-    if re.search(call + reply + r"(?:$|[，。]|[^。！？“”「」]{0,11}(?:答|应|说|道|问|喊|抬|转|摇|望|看|听|愣|睁|点|眼里|回头|皱))", s):
+    called = "“" + title in s or "「" + title in s
+    if called and _matches(call + reply + r"(?:$|[，。]|[^。！？“”「」]{0,11}(?:答|应|说|道|问|喊|抬|转|摇|望|看|听|愣|睁|点|眼里|回头|皱))", s):
         return "呼名后本人应答"
-    if re.search(call + a + r"[^“”「」。！？]{0,32}(?:答道|应道|回应|应声|回道|回答|反问|说道)[：:，,。]", s):
+    if called and _matches(call + a + r"[^“”「」。！？]{0,32}(?:答道|应道|回应|应声|回道|回答|反问|说道)[：:，,。]", s):
         return "点名后具名回应"
-    if re.search(r"(?:向|冲着|对着|朝着|转向|拍了拍|望向|看向|对|朝|冲)" + a +
+    if called and _matches(r"(?:向|冲着|对着|朝着|转向|拍了拍|望向|看向|对|朝|冲)" + a +
                  r"[，,]?(?:轻声|低声|高声|急忙|大声|恭敬地|笑着)?(?:喊|叫|唤|问|说|道)(?:道|了声|了一声)?[：:,，]?[“「]" + b + r"[，,！!？?。…”」]", s):
         return "指名呼唤"
-    if re.search(r"[“「](?:这(?:位)?是|那(?:位)?是)" + b + r"[。，！,][^「」“”]{0,60}[”」].{0,100}?(?:见|听).{0,4}介绍自己[，,]" + a, s):
+    if "介绍自己" in s and _matches(r"[“「](?:这(?:位)?是|那(?:位)?是)" + b + r"[。，！,][^「」“”]{0,60}[”」].{0,100}?(?:见|听).{0,4}介绍自己[，,]" + a, s):
         return "介绍后本人确认"
     return ""
 
@@ -255,7 +270,8 @@ def evaluate(book, rows, passages, manual=(), corroborate=None, *, addressed=Non
             t == "事件"
             and x.get("pos")
             and re.fullmatch(r"[\u4e00-\u9fff·]{2,8}", name)
-            and re.search(
+            and name in x.get("quote","")
+            and _matches(
                 r"(?:^|[”」！？。])"
                 + re.escape(name)
                 + r"[^“”。！？]{0,9}(?:开口|答道|问道|喊道|说道|低语|冷笑道|反问|回应)[：:，。]",
@@ -325,7 +341,7 @@ def evaluate(book, rows, passages, manual=(), corroborate=None, *, addressed=Non
     for t, a, b in proposals:
         bytype[t].update((a, b))
     rx = {
-        t: re.compile(
+        t: _pattern(
             "|".join(
                 map(
                     re.escape,
@@ -998,7 +1014,7 @@ def affected(rows,doc,lane,limit):
                 locks=sum(bool(x.get("locked")) for x in refs),start=start,end=end)
 
 
-def dashboard(db, book, q):
+def dashboard(db, book, q, *, frame=None):
     import canon
 
     cut = db.execute(
@@ -1016,12 +1032,16 @@ def dashboard(db, book, q):
         if not row:
             raise ValueError("找不到手稿")
         cut, upto = row
-    rows = canon.rows(db, book, cut, lane, upto, resolve=False)
     doc = q.fact or {}
-    if q.action == "notebook":
-        db.execute("select pg_advisory_xact_lock(hashtext(%s))", (book,))
+    if frame is not None and frame["cut"] == cut and q.action == "canvas" and not doc:
+        original = frame["solution"]
+        # Groups and type suggestions are presentation state.
+        r = dict(original, decisions=[d.copy() for d in original["decisions"]])
+    else:
+        if q.action == "notebook":
+            db.execute("select pg_advisory_xact_lock(hashtext(%s))", (book,))
         rows = canon.rows(db, book, cut, lane, upto, resolve=False)
-    r = resolve(db, book, cut, rows, lane, upto, preview=doc.get("preview") is True)
+        r = resolve(db, book, cut, rows, lane, upto, preview=doc.get("preview") is True)
     if q.action == "canvas" and doc.get("preview") is True:
         if doc.get("seq")!=r["seq"]:
             raise ValueError("消歧版本已变化，请刷新")

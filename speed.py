@@ -226,6 +226,36 @@ def _entry(db, book):
         _loading.release()
 
 
+_prefetch = threading.Lock()
+
+
+def prepare_search(book):
+    """Overlap opening the search panel with local setup, never in economy mode."""
+    if MODE == "eco" or not os.getenv("BGE_DIR"):
+        return False
+    started = bge.prepare()
+    if not LIMIT or info(book)["cached"] or not _prefetch.acquire(blocking=False):
+        return started
+
+    def preload():
+        try:
+            from archive_pg import connect
+            with connect() as db:
+                if LIMIT:
+                    _entry(db, book)
+        except Exception as exc:
+            logging.warning("Vector prefetch skipped (%s)", type(exc).__name__)
+        finally:
+            _prefetch.release()
+
+    try:
+        threading.Thread(target=preload, daemon=True, name="forge-vectors").start()
+    except RuntimeError:
+        _prefetch.release()
+        return started
+    return True
+
+
 def shortlist(db, scope, vec):
     import numpy as np
 

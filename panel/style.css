@@ -450,8 +450,14 @@ header .menu,
   gap: 22px;
 }
 #view[aria-busy='true'] {
-  opacity: 0.65;
-  pointer-events: none;
+  cursor: progress;
+}
+.summary-wait {
+  color: var(--muted);
+  background: var(--paper);
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  padding: 1.25rem;
 }
 .hero {
   background:

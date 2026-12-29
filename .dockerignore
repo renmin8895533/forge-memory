@@ -3,6 +3,7 @@
 !speed.py
 !provider_store.py
 !autowrite.py
+!readviews.py
 !narrative.py
 !citations.py
 !meter.py

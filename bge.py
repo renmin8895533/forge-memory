@@ -4,7 +4,7 @@ import os
 import time
 from functools import lru_cache
 from pathlib import Path
-from threading import Lock
+from threading import Lock, Thread
 
 lock = Lock()
 _last_used = 0.0
@@ -12,6 +12,10 @@ _last_used = 0.0
 
 @lru_cache(maxsize=1)
 def model():
+    # Finish NumPy's Python import before ONNX enters its native bindings.
+    # A vector-cache loader may be importing the same module on another thread.
+    from importlib import import_module
+    import_module("numpy")
     import onnxruntime as ort
     from tokenizers import Tokenizer
 
@@ -29,6 +33,35 @@ def model():
 
 def loaded():
     return bool(model.cache_info().currsize)
+
+
+_preparing = Lock()
+
+
+def prepare():
+    """Warm only the mounted encoder. Concurrent searches share the same session."""
+    if not os.getenv("BGE_DIR") or loaded() or not _preparing.acquire(blocking=False):
+        return False
+
+    def warm():
+        global _last_used
+        try:
+            with lock:
+                if not loaded():
+                    model()
+                    _last_used = time.monotonic()
+        except Exception:
+            # A real search reports its own fallback; prefetch must not break it.
+            return
+        finally:
+            _preparing.release()
+
+    try:
+        Thread(target=warm, daemon=True, name="forge-search").start()
+    except RuntimeError:
+        _preparing.release()
+        return False
+    return True
 
 
 def release_if_idle(seconds):

@@ -1039,7 +1039,7 @@ def inspect(items, text, changes=()):
     return result[:20]
 
 
-def dashboard(db, book, q):
+def dashboard(db, book, q, *, frame=None):
     lane = q.key
     if lane:
         row = db.execute(
@@ -1057,7 +1057,7 @@ def dashboard(db, book, q):
     if q.end:
         cut = min(cut, q.end)
         limit = min(limit, q.end)
-    items = project(
+    items = frame["items"] if frame is not None and frame["cut"] == cut else project(
         rows(db, book, cut, lane, limit, preview=q.mode=="viewpoint"),
         (q.fact or {}).get("tick") if type((q.fact or {}).get("tick")) is int else None,
     )
@@ -1076,10 +1076,12 @@ def dashboard(db, book, q):
         """select r.fact,r.action,r.reason,r.at_n,r.recorded::text,c.data->>'subject',c.n,r.correction from fm_ruling r join fm_canon c on c.id=r.fact where c.book=%s and ((c.lane='' and c.n<=%s and r.at_n<=%s) or (c.lane=%s and c.n<=%s and r.at_n<=%s)) order by r.seq desc limit 25""",
         (book, cut, cut, lane, limit, limit),
     ).fetchall()
+    # Citation policy is live. Never attach request-specific highlights to shared facts.
+    page = [dict(x) for x in matches[q.offset : q.offset + q.limit]]
     return dict(
         total=len(matches),
-        items=matches[q.offset : q.offset + q.limit],
-        anchors=citations.attach(db, book, matches[q.offset : q.offset + q.limit]),
+        items=page,
+        anchors=citations.attach(db, book, page),
         report=rep,
         conflicts=inspect(items, q.text) if q.text else [],
         audit=history,
