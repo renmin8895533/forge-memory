@@ -1,5 +1,5 @@
 param(
-    [ValidateSet('start','stop','status','models','install-mcp')]
+    [ValidateSet('start','stop','status','models','install-mcp','install-editor','enable-startup','disable-startup')]
     [string]$Action = 'start',
     [string]$Python
 )
@@ -15,14 +15,28 @@ if (!$Python) {
 if (!$Python) { $Python = (Get-Command python.exe -CommandType Application).Source }
 $exe = (Resolve-Path -LiteralPath $Python).Path
 $state = Join-Path $HOME '.forge-memory\antigravity\status.json'
-if ($Action -eq 'start') {
+$startup = Join-Path ([Environment]::GetFolderPath('Startup')) 'Forge Memory Antigravity.lnk'
+if ($Action -eq 'disable-startup') {
+    if (Test-Path -LiteralPath $startup) { Remove-Item -LiteralPath $startup }
+} elseif ($Action -eq 'start' -or $Action -eq 'enable-startup') {
     if (!(Test-Path -LiteralPath (Join-Path $HOME '.forge-memory\connection.json'))) {
         throw 'Configure the Forge SSH connection first.'
     }
     $gui = Join-Path (Split-Path -Parent $exe) 'pythonw.exe'
-    if (Test-Path -LiteralPath $gui) { $exe = $gui }
-    Start-Process -FilePath $exe -ArgumentList @('-I','-B','-X','utf8',('"'+$entry+'"'),'connect') -WindowStyle Hidden
-    Write-Output 'Connector started. Refresh Models in Forge Memory in 15 seconds.'
+    if (!(Test-Path -LiteralPath $gui -PathType Leaf)) { throw 'A windowless pythonw.exe is required.' }
+    $arguments = '-I -B -X utf8 "' + $entry + '" connect'
+    if ($Action -eq 'enable-startup') {
+        & $exe -I -B -X utf8 $entry install-editor
+        if ($LASTEXITCODE) { throw 'Check the Forge editor configuration.' }
+        $link = (New-Object -ComObject WScript.Shell).CreateShortcut($startup)
+        $link.TargetPath = $gui
+        $link.Arguments = $arguments
+        $link.WorkingDirectory = Split-Path -Parent $entry
+        $link.Description = 'Forge Memory Antigravity'
+        $link.Save()
+    } else {
+        Start-Process -FilePath $gui -ArgumentList $arguments -WindowStyle Hidden
+    }
 } elseif ($Action -eq 'status') {
     if (!(Test-Path -LiteralPath $state)) { Write-Output 'Not started'; exit 0 }
     $data = Get-Content -LiteralPath $state -Raw -Encoding UTF8 | ConvertFrom-Json

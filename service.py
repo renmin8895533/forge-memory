@@ -30,7 +30,7 @@ import speed
 import story
 import writing
 
-VERSION = "2.2.0"
+VERSION = "2.2.1"
 
 
 @asynccontextmanager
@@ -229,6 +229,10 @@ class Bridge(BaseModel):
 
 
 class GoogleBridge(Bridge):
+    models: list[str] = Field(default_factory=list, max_length=agy_link.MAX_MODELS)
+    can_sync: bool = False
+    sync_id: str = Field(default="", max_length=32)
+    catalog_report: Literal["", "fresh", "failed"] = ""
     usage: dict = Field(default_factory=dict, max_length=6)
 
 
@@ -241,7 +245,8 @@ def agy_claim(req: GoogleBridge):
             db.execute("""insert into fm_system(name,value) values('agy_models',%s)
                           on conflict(name) do update set value=excluded.value""", (Jsonb(names),))
         agy_link.set_catalog(names)
-    return models.agy_relay.claim(req.worker, names)
+    return models.agy_relay.claim(req.worker, names, can_sync=req.can_sync,
+                                  sync_id=req.sync_id, catalog_report=req.catalog_report)
 
 
 @app.post("/antigravity/reply")
@@ -283,6 +288,11 @@ def handle(req: Request):
     book = req.book.strip()
     if "\\u0000" in req.model_dump_json() or not book or (req.end and req.end < req.start):
         raise ValueError("书名、章号或文本无效")
+    if a == "models" and req.kind == "antigravity":
+        # The desktop may take a few seconds to list models. Do not hold a
+        # database connection or a writing slot during this metadata request.
+        state = models.agy_relay.refresh_directory() if req.renew else ""
+        return dict(**models.agy_relay.directory(), sync=state)
     if a == "canvas" and req.kind == "prepare_search":
         return {"started": speed.prepare_search(book)}
     with pg.connect() as db:

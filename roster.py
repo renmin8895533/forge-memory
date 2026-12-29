@@ -71,6 +71,11 @@ def public(db, book, names):
     return dict(catalog=catalog, settings=load(db, book))
 
 
+def supported_efforts(alias, meta):
+    levels = meta.get("efforts") or ()
+    return levels if alias.startswith(agy_link.PREFIX) else levels or EFFORTS
+
+
 def save(db, book, data, names):
     if not isinstance(data, dict) or set(data) - {"profiles", "daily", "fallback", "daily_cost", "genre", "role_efforts", "memory_mode", "cache_prefix"}:
         raise ValueError("设置字段无效")
@@ -81,7 +86,15 @@ def save(db, book, data, names):
         roles=data["role_efforts"]
         if not isinstance(roles,dict) or set(roles)-{"EXTRACT","PLAN","WRITE","REVIEW",*EXTRA}:raise ValueError("未知角色")
         for v in roles.values():
-            if not isinstance(v,dict) or set(v)!={"model","effort"} or not isinstance(v["model"],str) or v["model"] not in names or v["effort"] not in EFFORTS or v["effort"] not in (catalog.get(v["model"],{}).get("efforts") or EFFORTS):raise ValueError("角色思考档位不受支持")
+            if not isinstance(v,dict) or set(v)!={"model","effort"} or not isinstance(v["model"],str) or v["model"] not in names or v["effort"] not in EFFORTS or v["effort"] not in supported_efforts(v["model"], catalog.get(v["model"], {})):raise ValueError("角色思考档位不受支持")
+        # An unavailable desktop choice is read-only until the account offers
+        # it again. Saving other roles must not silently delete its override.
+        missing = {r: v for r, v in result.get("role_efforts", {}).items() if r not in roles
+                   and v.get("model", "").startswith(agy_link.PREFIX) and v["model"] not in names}
+        if missing:
+            current = db.execute("select choices from fm_route where book=%s", (book,)).fetchone()
+            if current:
+                roles = {**roles, **{r:v for r,v in missing.items() if current[0].get(r) == v["model"]}}
         result["role_efforts"]=roles
     if "memory_mode" in data:
         if data["memory_mode"] not in ("auto","excerpt","memory","compact"):raise ValueError("未知记忆策略")
@@ -110,7 +123,7 @@ def save(db, book, data, names):
             if name in agy_link.CATALOG and k in ("output","temperature"):
                 raise ValueError("Antigravity 由官方客户端决定温度和输出长度")
             if k == "effort":
-                if v not in EFFORTS or v not in (item.get("efforts") or EFFORTS):
+                if v not in EFFORTS or v not in supported_efforts(name, item):
                     raise ValueError("不支持的思考强度")
             elif k in allowed:
                 low, high = allowed[k]

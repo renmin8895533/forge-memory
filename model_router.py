@@ -148,7 +148,10 @@ def allowed(role):
 
 def checked(mapping):
     # If an administrator removes a route, disable it until the book is reconfigured.
-    result = {k: v if v in allowed(k) else "" for k, v in mapping.items() if k in ROLES}
+    # Keep the explicit choice when a desktop entitlement disappears. chat()
+    # still rejects unavailable IDs, so a paid/parent route cannot take its place.
+    result = {k: v if v in allowed(k) or (isinstance(v, str) and v.startswith(agy_link.PREFIX)) else ""
+              for k, v in mapping.items() if k in ROLES}
     result["CANDIDATES"] = [v for v in mapping.get("CANDIDATES", []) if v in allowed("WRITE")]
     return result
 
@@ -195,8 +198,7 @@ def info(db, book):
         official_online=codex_native.SOCKET.is_socket(),
         bridge=bridge_models(),
         online=relay.online(),
-        antigravity=list(agy_link.CATALOG),
-        agy_online=agy_relay.online(),
+        **agy_relay.directory(),
         budget=budget(db),
     )
 
@@ -252,6 +254,13 @@ class Task:
     uncertain: bool = False
 
 
+@dataclass
+class DirectoryRequest:
+    id: str = field(default_factory=lambda: secrets.token_hex(12))
+    worker: str = ""
+    result: str = ""
+
+
 class Relay:
     def __init__(self, google=False):
         self.google = google
@@ -261,15 +270,47 @@ class Relay:
         self.serial = threading.Lock()
         self.tasks = {}
         self.agents = {}
+        self.sync_workers = set()
+        self.sync_request = None
+        self.synced = None
+        self.sync_failed = False
+
+    def directory(self):
+        with self.cv:
+            live = self.online()
+            return dict(antigravity=list(agy_link.CATALOG), agy_online=live,
+                        agy_updated=self.synced, agy_failed=self.sync_failed,
+                        agy_can_sync=bool(self.sync_workers))
+
+    def refresh_directory(self, timeout=24):
+        """Coalesce simultaneous page clicks, without reserving a model call."""
+        with self.cv:
+            if not self.google or not self.online():
+                return "offline"
+            if not self.sync_workers:
+                return "unsupported"
+            if self.tasks:
+                return "busy"
+            request = self.sync_request
+            if request is None:
+                request = self.sync_request = DirectoryRequest()
+                self.cv.notify_all()
+            if not self.cv.wait_for(lambda: bool(request.result), timeout):
+                request.result = "timeout"
+                if self.sync_request is request:
+                    self.sync_request = None
+                self.cv.notify_all()
+            return request.result
 
     def online(self):
         with self.cv:
             now = time.monotonic()
             busy = {task.worker for task in self.tasks.values() if task.worker}
             self.agents = {k: v for k, v in self.agents.items() if now - v[0] < 35 or k in busy}
+            self.sync_workers.intersection_update(self.agents)
             return sorted({m for _, models in self.agents.values() for m in models})
 
-    def claim(self, worker, models, timeout=12):
+    def claim(self, worker, models, timeout=12, *, can_sync=False, sync_id="", catalog_report=""):
         deadline = time.monotonic() + timeout
         with self.cv:
             self.online()
@@ -277,6 +318,16 @@ class Relay:
             if not accepted:
                 return {"disabled": True}
             self.agents[worker] = (time.monotonic(), accepted)
+            if self.google and can_sync:
+                self.sync_workers.add(worker)
+                if catalog_report:
+                    self.sync_failed = catalog_report == "failed"
+                    if not self.sync_failed:
+                        self.synced = int(time.time())
+                    pending = self.sync_request
+                    if pending and worker == pending.worker and sync_id == pending.id:
+                        pending.result = catalog_report
+                        self.sync_request = None
             self.cv.notify_all()
             while True:
                 for task in self.tasks.values():
@@ -292,6 +343,10 @@ class Relay:
                             effort=task.settings.get("effort"),
                             temperature=task.settings.get("temperature"),
                         )
+                pending = self.sync_request
+                if self.google and can_sync and pending and not pending.worker:
+                    pending.worker = worker
+                    return {"sync_id": pending.id}
                 remaining = deadline - time.monotonic()
                 if remaining <= 0:
                     return {}

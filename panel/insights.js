@@ -1,4 +1,5 @@
 // Per-book authoring evidence, version history and local search preferences.
+import {reviewIdentity, reviewModels} from './antigravity.js'
 export function insights(ui) {
   const {
     app,
@@ -333,13 +334,13 @@ export function insights(ui) {
     }
     const totalPairs = data.reviewable ?? data.pending
     const unused = totalPairs - (data.previously_reviewed || 0)
-    const distinct = (a,b) => a && b && a.split('/').pop() !== b.split('/').pop()
+    const distinct = (a,b) => a && b && a.split('/').pop() !== b.split('/').pop() && reviewIdentity(a) !== reviewIdentity(b)
     const review = async (force=false) => {
       const count=force?totalPairs:unused
       if (!count) return toast('已有可复用的复核记录，未产生模型调用')
       const models = await ask('models')
       if (book() !== owner) return
-      const available = models.options.REVIEW
+      const available = reviewModels(models.options.REVIEW)
       const previous = data.last_reviewers || []
       const first = [previous[0],models.selected.REVIEW,...available].find(x=>available.includes(x))
       const second = [previous[1],models.selected.READER,...available].find(x=>available.includes(x) && distinct(x,first))
@@ -349,7 +350,7 @@ export function insights(ui) {
         (data.previously_reviewed ? hint(force ? '强制重查含已复核项，将再次计费。' : '自动跳过已有依据的 '+data.previously_reviewed+' 项。') : '') +
         select('审核模型一', 'judge-a', available, first) +
         select('审核模型二', 'judge-b', available, second) +
-        hint('使用高思考强度。两路都会收到相关原文短段和章段编号。每组三项，最多补查一轮，预计 ' + (2*Math.ceil(count/3)) + ' 至 ' + (4*Math.ceil(count/3)) + ' 次请求，重试另计。可在任务中心暂停。') +
+        hint('优先使用高思考强度，Antigravity 使用列出的实际档位。两路都会收到相关原文短段和章段编号。每组三项，最多补查一轮，预计 ' + (2*Math.ceil(count/3)) + ' 至 ' + (4*Math.ceil(count/3)) + ' 次请求，重试另计。可在任务中心暂停。') +
         wrap(btn('开始复核并按量计费', async () => {
           if (book() !== owner) throw Error('书库已切换')
           const reviewers = [get('judge-a'),get('judge-b')]

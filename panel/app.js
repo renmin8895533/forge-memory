@@ -627,7 +627,7 @@ async function navigate(next, preserve = false, back = false) {
       }
     }
     if (page === 'graph' && $('#person')) $('#person').onchange = (ev) => use(() => choose(ev.target.value))
-    if (['overview','library','desk','reading','ops','auto'].includes(page)) watch(id)
+    if (['overview','library','desk','reading','ops','auto','models'].includes(page)) watch(id)
     if (next === 'overview') {
       const memory = $('#overview-memory')
       const fetched = await related
@@ -1004,6 +1004,10 @@ function watch(id, delay = 6000) {
     if (document.hidden || dialog.open) return watch(id, 12000)
     let next = 6000
     try {
+      if (page === 'models') {
+        next = 30000
+        return await space.modelTick()
+      }
       if (page === 'auto') {
         next = $('#book-run-list')?.dataset.active ? 6000 : 20000
         return await space.autoTick()

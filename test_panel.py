@@ -54,7 +54,7 @@ class PanelTests(unittest.TestCase):
         return r
 
     def test_static_files_and_no_secrets(self):
-        for name in ("", "app.js", "style.css", "river.svg", "mark.svg"):
+        for name in ("", "app.js", "antigravity.js", "style.css", "river.svg", "mark.svg"):
             r = self.client.get("/forge/" + name)
             self.assertEqual(r.status_code, 200)
             self.assertIn("frame-ancestors 'none'", r.headers["Content-Security-Policy"])

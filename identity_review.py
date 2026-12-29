@@ -7,6 +7,7 @@ import re
 
 from psycopg.types.json import Jsonb
 
+import agy_link
 import entity
 import model_router as models
 import roster
@@ -161,12 +162,13 @@ def evidence(pkt, decision):
 
 def ask(model, packets):
     options = roster.SETTINGS.get()
+    effort = agy_link.family(model)[1] if model.startswith(agy_link.PREFIX) else "high"
     token = roster.SETTINGS.set(
         {
             **options,
             "role_efforts": {
                 **options.get("role_efforts", {}),
-                "REVIEW": dict(model=model, effort="high"),
+                "REVIEW": dict(model=model, effort=effort),
             },
         }
     )
@@ -583,6 +585,7 @@ def validate(routes):
         )
         or routes[0] == routes[1]
         or routes[0].split("/")[-1] == routes[1].split("/")[-1]
+        or agy_link.family(routes[0])[0].split("/")[-1] == agy_link.family(routes[1])[0].split("/")[-1]
     ):
         raise ValueError("请选两种不同的可用审核模型")
 

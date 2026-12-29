@@ -542,3 +542,68 @@ dialog.immersive {
 .recent-items :is([data-forget],[data-clear]):hover {color:var(--red)}
 @media (pointer:coarse) {.recent-items button {min-height:44px}}
 #cost-list {scroll-margin-top:6rem}
+/* Desktop model families share a heading. Keep the full name legible on narrow screens. */
+#agy-catalog {
+  min-width: 0;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 9px;
+}
+#agy-catalog > .split { gap: 6px 12px; }
+#agy-catalog > .split button { flex: none; }
+.agy-meta {
+  display: flex;
+  gap: 4px 16px;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  font-variant-numeric: tabular-nums;
+}
+.agy-meta .flex { gap: 8px; }
+.agy-models {
+  min-width: 0;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  padding: 0 14px;
+}
+.agy-models:empty { display: none; }
+.agy-family.fold { padding: 0; }
+.agy-family.fold > summary {
+  display: flex;
+  gap: 10px;
+  align-items: center;
+  min-height: 46px;
+  padding-block: 8px;
+  margin: 0;
+}
+.agy-family > summary::-webkit-details-marker { display: none; }
+.agy-family > summary::before {
+  content: "";
+  border: solid var(--forest);
+  border-width: 0 2px 2px 0;
+  width: 6px;
+  height: 6px;
+  flex: none;
+  transform: rotate(-45deg);
+}
+.agy-family[open] > summary::before { transform: rotate(45deg); }
+.agy-family > summary span { min-width: 0; overflow-wrap: anywhere; }
+.agy-family > summary small {
+  margin-left: auto;
+  flex: none;
+  color: var(--forest);
+  background: var(--mist);
+  padding: 2px 10px;
+  border-radius: 20px;
+  font-size: 12px;
+  font-weight: 550;
+}
+.agy-family [data-variant][hidden] { display: none; }
+.agy-family [data-variant] > .muted { margin-top: 10px; }
+.agy-family > .stack { gap: 12px; }
+.agy-family > .stack > label { width: min(100%, 22rem); }
+@media (max-width: 520px) {
+  .agy-models { padding-inline: 10px; }
+  .agy-family.fold > summary { gap: 8px; }
+  .agy-family > summary small { padding-inline: 7px; }
+  #agy-catalog > .split button { padding-inline: 9px; }
+}

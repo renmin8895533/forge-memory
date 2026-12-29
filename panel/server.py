@@ -24,6 +24,7 @@ STATIC = {
     "": "index.html",
     "app.js": "app.js",
     "workspace.js": "workspace.js",
+    "antigravity.js": "antigravity.js",
     "workspace.css": "workspace.css",
     "production.js": "production.js",
     "rolling.js": "rolling.js",

@@ -31,7 +31,7 @@ if __name__ == "__main__":
             if i == 24:
                 raise
             time.sleep(2)
-    if info.get("version") != "2.2.0" or not info.get("pgvector"):
+    if info.get("version") != "2.2.1" or not info.get("pgvector"):
         raise RuntimeError("wrong version or missing pgvector")
     try:
         get("health", auth=False)

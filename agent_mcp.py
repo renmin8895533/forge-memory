@@ -48,7 +48,8 @@ def request(action, book, **fields):
         if ctypes.windll.shell32.SHGetFolderPathW(None, 0x23, None, 0, buf) != 0 or not buf.value:
             raise RuntimeError("无法解析系统公共数据目录")
         env["PROGRAMDATA"] = buf.value
-    completed = subprocess.run(cmd, input=payload, timeout=95, capture_output=True, env=env)
+    completed = subprocess.run(cmd, input=payload, timeout=95, capture_output=True, env=env,
+                               creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     if completed.returncode:
         raise RuntimeError("N100 不可用，请检查 SSH 和 API 容器")
     value = json.loads(completed.stdout)

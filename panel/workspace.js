@@ -1,5 +1,6 @@
 // Authenticated workbench. Route credentials are never written to browser storage.
 import {production} from './production.js'
+import {desktopCatalog, desktopModel as google} from './antigravity.js'
 import {providerManager} from './providers.js'
 export function workspace(ui) {
   const manageProviders=providerManager(ui)
@@ -68,7 +69,7 @@ export function workspace(ui) {
     CHIEF: '主编终审',
   }
   let filters={}, costOffset=0, queueVersion=null
-  function reset(){filters={};costOffset=0;queueVersion=null;prod.reset()}
+  function reset(){modelForm=null;filters={};costOffset=0;queueVersion=null;prod.reset()}
   function task(kind, body, warning, finish) {
     const target = book()
     confirmBox('提交模型任务', warning + ' 将发送所需素材并消耗模型额度。', async () => {
@@ -90,7 +91,7 @@ export function workspace(ui) {
     a.click()
     setTimeout(() => URL.revokeObjectURL(url), 30000)
   }
-  let activeCatalog = {}, profiles = {}
+  let modelForm = null
   const fallbackRole = {REFINE:'EXTRACT',STYLE:'REVIEW',READER:'REVIEW',CHIEF:'REVIEW',REVISE:'WRITE'}
   const inherit = k => fallbackRole[k] ? '跟随'+roles[fallbackRole[k]] : '停用此角色'
   function routeBox(name,body,tools) {
@@ -104,28 +105,27 @@ export function workspace(ui) {
       try {localStorage.setItem(target.dataset.pref,target.open?'open':'closed')} catch {}
     }
   },true)
-  function levels(k) {
-    const available=activeCatalog[k]?.efforts
-    return [['',k ? '使用模型思考档位 · '+(profiles[k]?.effort||'供应商默认') : '随所选通道生效'],...(available?.length?available:['off','none','minimal','low','medium','high','xhigh','max'])]
-  }
-  app.addEventListener('change',ev=>{
-    const target=ev.target
-    if(!Object.hasOwn(roles,target.name))return
-    const field=app.querySelector('[name="effort-'+target.name+'"]')
-    if(field)field.innerHTML=ui.opts(levels(target.value),'')
+  app.addEventListener('change', ({target}) => {
+    if (!modelForm || !target.matches?.('details.routes select')) return
+    const item = target.closest('.agy-family')
+    if (item) {
+      for (const form of item.querySelectorAll('[data-variant]'))
+        form.hidden = form.dataset.variant !== target.value
+    } else if (Object.hasOwn(roles,target.name)) {
+      modelForm.change(target.name, true)
+    } else if (target.name.startsWith('effort-') && Object.hasOwn(roles,target.name.slice(7))) {
+      modelForm.change(target.name.slice(7), false)
+    }
   })
   async function models() {
-    const d = await ask('models'),
-      s = d.settings,
-      c = d.catalog
-    activeCatalog = c
-    profiles = s.profiles || {}
-    const names = Object.keys(c)
-    const labelFor = (k) => [c[k]?.display, c[k]?.label || k].filter(Boolean).join(' · ')
-    const options = (keys) => keys.map((k) => [k, labelFor(k)])
-    const google = k => d.antigravity?.includes(k)
-    const route = (k) =>
-      google(k) ? (d.agy_online?.includes(k) ? '电脑端在线' : '等待电脑端连接') :
+    const d = await ask('models'), s = d.settings, c = d.catalog
+    const desktop = desktopCatalog(ui,d)
+    const names = Object.keys(c).filter(k => !google(k))
+    const labelFor = k => google(k) ? 'Antigravity · '+k.split('/').pop() :
+      [c[k]?.display, c[k]?.label || k].filter(Boolean).join(' · ')
+    const options = keys => keys.map(k => [k,labelFor(k)])
+    const route = k =>
+      google(k) ? desktop.route(k) :
       d.official?.includes(k) ? (d.official_online?'N100 · 官方 OAuth':'N100 · CLI 离线') : d.server.includes(k)
         ? 'N100 直连'
         : d.bridge.includes(k)
@@ -133,9 +133,47 @@ export function workspace(ui) {
             ? 'DSH 在线'
             : '需 DSH 在线'
           : '服务端'
+    const roleOptions = (role,key) => [
+      ['',inherit(role)], ...options((d.options[role] || d.options[fallbackRole[role]] || []).filter(k=>!google(k))),
+      ...desktop.choices(key),
+    ]
+    function levels(key) {
+      if (google(key)) return desktop.tiers(key)
+      const available = c[key]?.efforts
+      return [['',key ? '使用模型思考档位 · '+(s.profiles?.[key]?.effort||'供应商默认') : '随所选通道生效'],
+        ...(available?.length?available:['off','none','minimal','low','medium','high','xhigh','max'])]
+    }
+    const selectedTier = (role,key) => google(key) ? desktop.effort(key) :
+      key && s.role_efforts?.[role]?.model===key ? s.role_efforts[role].effort : ''
+    function change(role, reset) {
+      const picker = app.querySelector('[name="'+role+'"]')
+      const tier = app.querySelector('[name="effort-'+role+'"]')
+      if (!picker || !tier) return
+      const model = picker.value
+      if (reset) tier.innerHTML = ui.opts(levels(model),selectedTier(role,model))
+      // Keep the selected value equal to the exact CLI ID for save and test.
+      if (google(model)) {
+        const exact = desktop.resolve(model,tier.value)
+        picker.selectedOptions[0].value = exact
+        if (model !== exact && !desktop.available(model))
+          tier.innerHTML = ui.opts(levels(exact),desktop.effort(exact))
+      }
+      app.querySelector('[data-route="'+role+'"]').textContent = picker.value ? route(picker.value) : inherit(role)
+    }
+    desktop.onUpdate = changed => {
+      for (const role of Object.keys(roles)) {
+        const picker = app.querySelector('[name="'+role+'"]')
+        const key = picker.value
+        if (changed) picker.innerHTML = ui.opts(roleOptions(role,key),key)
+        change(role,changed && google(key))
+      }
+      app.querySelector('#model-count').textContent = (names.length + desktop.count())+' 个模型'
+    }
+    modelForm = {change,desktop}
     function probe(role) {
       const model = get(role) || (fallbackRole[role] && get(fallbackRole[role]))
       if (!model) throw Error('请先选择模型')
+      if (google(model) && !desktop.available(model)) throw Error('当前账号已无此档位，请重新选择')
       confirmBox(
         '测试连接',
         (google(model) ? '通过电脑上的 Antigravity 官方客户端测试，消耗 Google 账号额度。' : '') +
@@ -148,24 +186,29 @@ export function workspace(ui) {
     }
     const save = async () => {
       const routes = Object.fromEntries(Object.keys(roles).map((k) => [k, get(k)]))
-      routes.CANDIDATES = d.selected.CANDIDATES
-      const profiles = {},
+      for (const [role, key] of Object.entries(routes)) {
+        if (google(key) && !desktop.available(key)) {
+          if (key !== d.selected[role]) throw Error(roles[role]+'的档位已不可用，请重新选择')
+          delete routes[role]
+        }
+      }
+      const profiles = desktop.profiles(),
         fallback = {}
       names.forEach((k, i) => {
         profiles[k] = {}
         for (const p of ['effort', 'context', 'output', 'temperature', 'input_price', 'output_price','cache_price']) {
-          if (google(k) && ['output','temperature'].includes(p)) continue
           const val = get(p + i)
           if (val !== '') profiles[k][p] = p === 'effort' ? val : Number(val)
         }
-        const other = google(k) ? '' : get('fallback' + i)
+        const other = get('fallback' + i)
         if (other) fallback[k] = other
       })
       await ask('configure', {
         routes,
         fact: {
           profiles,
-          role_efforts:Object.fromEntries(Object.keys(roles).filter(k=>get(k)&&get('effort-'+k)).map(k=>[k,{model:get(k),effort:get('effort-'+k)}])),
+          role_efforts:Object.fromEntries(Object.entries(routes).filter(([k,model])=>model && get('effort-'+k))
+            .map(([k,model])=>[k,{model,effort:get('effort-'+k)}])),
           memory_mode:get('memory-mode'),cache_prefix:get('prefix-mode')==='on',
           fallback,
           daily: number('daily'),
@@ -201,23 +244,23 @@ export function workspace(ui) {
                   p.context,
                   'type="number" min="1024" placeholder="' + (v.context || '自动') + '"',
                 ) +
-                (google(k) ? hint('输出长度与温度由官方客户端决定') : field(
+                field(
                   '输出上限',
                   'output' + i,
                   p.output,
                   'type="number" min="128" placeholder="' + (v.output || '自动') + '"',
-                )),
+                ),
             ) +
             tri(
-              (google(k) ? '' : field('温度 0–2', 'temperature' + i, p.temperature, price + ' max="2"')) +
+              field('温度 0–2', 'temperature' + i, p.temperature, price + ' max="2"') +
                 field('输入单价 / 百万词元', 'input_price' + i, p.input_price, price) +
                 field('输出单价 / 百万词元', 'output_price' + i, p.output_price, price) +
                 field('缓存命中单价 / 百万词元（可选）','cache_price'+i,p.cache_price,price),
             ) +
-            google(k) ? hint('离线时保留任务进度，不转发至其他提供商') : select(
+            select(
               '临时故障时切换至',
               'fallback' + i,
-              [['', '不切换'], ...options(names.filter((x) => x !== k && !google(x)))],
+              [['', '不切换'], ...options(names.filter((x) => x !== k))],
               s.fallback?.[k],
             ),
         ),
@@ -236,15 +279,14 @@ export function workspace(ui) {
         hint(
           '官方 OAuth 通道在 N100 上使用已登录的 Codex CLI，支持思考强度和本地上下文限制。CLI 自行控制温度、输出长度。其他通道参数依接口能力生效。',
         ) +
-          (d.antigravity?.length ? row(split('<b>Google Antigravity</b>',chip(d.agy_online?.length ? '电脑端在线' : '电脑端离线')) +
-            hint('选择带 Antigravity 标记的模型后，任务经电脑上的官方客户端提交给 Google，使用当前账号额度。连接器不启用额外积分。电脑需保持在线。官方客户端会附加会话上下文，短任务也可能消耗较多输入词元。切换思考强度时请选择对应型号。')) : '') +
+          desktop.render() +
           many(
             Object.entries(providers),
             ([name, keys]) =>
               row(split('<b>' + e(name) + '</b>', chip(keys.length + ' 个模型')) + many(keys, params)),
-            '尚未同步模型',
+            desktop.count() ? '' : '尚未同步模型',
           ),
-        wrap(chip(names.length + ' 个通道')+btn('管理提供商与密钥',manageProviders,'small','settings')),
+        wrap('<span class="chip" id="model-count">'+(names.length+desktop.count())+' 个模型</span>'+btn('管理提供商与密钥',manageProviders,'small','settings')),
         'db',
       ) +
       routeBox(
@@ -252,10 +294,10 @@ export function workspace(ui) {
         grid(
           many(Object.entries(roles), ([k, name]) =>
             stack(
-              select(name, k, [['', inherit(k)], ...options(d.options[k]||d.options[fallbackRole[k]]||[])], d.selected[k]) +
-              select('角色思考档位','effort-'+k,levels(d.selected[k]),s.role_efforts?.[k]?.model&&s.role_efforts[k].model===d.selected[k]?s.role_efforts[k].effort:'')+
+              select(name, k, roleOptions(k,d.selected[k]), d.selected[k]) +
+              select('角色思考档位','effort-'+k,levels(d.selected[k]),selectedTier(k,d.selected[k]))+
                 split(
-                  hint(d.selected[k] ? route(d.selected[k]) : inherit(k)),
+                  '<span class="muted" data-route="'+k+'">'+e(d.selected[k] ? route(d.selected[k]) : inherit(k))+'</span>',
                   btn('测试连接', () => probe(k), 'bare small'),
                 ),
             ),
@@ -767,5 +809,5 @@ export function workspace(ui) {
     }
     return data.queue.some(j => ['running','queued','pausing'].includes(j.status))
   }
-  return { focusBar:prod.focusBar, auto:prod.auto,autoTick:prod.tick, models, canon:prod.canon, study, skills, ops, marks, annotate, reset, tick }
+  return { modelTick:()=>modelForm?.desktop.sync(), focusBar:prod.focusBar, auto:prod.auto,autoTick:prod.tick, models, canon:prod.canon, study, skills, ops, marks, annotate, reset, tick }
 }

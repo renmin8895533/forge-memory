@@ -32,7 +32,7 @@ try {
         'skills/forge-learn/SKILL.md',
         'compose.yaml','.dockerignore','deploy/Dockerfile','deploy/setup.sh','deploy/backup.sh','deploy/halfvec.sql',
         'deploy/verify.py','deploy/panel.yaml','deploy/nginx.conf','panel/server.py','panel/index.html',
-        'panel/production.js','panel/rolling.js','panel/insights.js','panel/providers.js','panel/workspace.js','panel/workspace.css','panel/app.js','panel/studio.js','panel/studio.css','panel/style.css','panel/river.svg','panel/mark.svg')
+        'panel/production.js','panel/rolling.js','panel/insights.js','panel/providers.js','panel/antigravity.js','panel/workspace.js','panel/workspace.css','panel/app.js','panel/studio.js','panel/studio.css','panel/style.css','panel/river.svg','panel/mark.svg')
     tar.exe -cf $archive @files
     if ($LASTEXITCODE) {throw 'Package failed'}
     $sha=(Get-FileHash -Algorithm SHA256 -LiteralPath $archive).Hash.ToLowerInvariant()
